@@ -8,7 +8,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from groundcontrol.crs import NoTransformPathError, decyear, decyear_inv, get_transformer
+from groundcontrol.crs import (
+    NoTransformPathError,
+    RequiredOperationError,
+    decyear,
+    decyear_inv,
+    get_transformer,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -106,6 +112,188 @@ def test_get_transformer_raises_no_path_not_indexerror(monkeypatch):
         get_transformer("EPSG:4326", "EPSG:32612")
     assert "allow_ballpark=False" in str(ei.value)
     assert "unavailable_operations" in ei.value.diagnostics
+
+
+# ---------------------------------------------------------------------------
+# get_transformer(require_operation=...) — selection pinned by operation name
+# ---------------------------------------------------------------------------
+
+class _FakeT:
+    def __init__(self, description, accuracy=0.1):
+        self.description = description
+        self.accuracy = accuracy
+
+
+class _FakeGrid:
+    def __init__(self, short_name, available=False):
+        self.short_name = short_name
+        self.available = available
+
+
+class _FakeOp:
+    def __init__(self, name, grids=()):
+        self.name = name
+        self.grids = list(grids)
+
+
+def _fake_tg(monkeypatch, transformers, unavailable=(), best_available=True):
+    import groundcontrol.crs as gc_crs
+
+    class _FakeTG:
+        def __init__(self, *a, **k):
+            self.transformers = list(transformers)
+            self.unavailable_operations = list(unavailable)
+            self.best_available = best_available
+
+    monkeypatch.setattr(gc_crs, "TransformerGroup", _FakeTG)
+
+
+_A = _FakeT("Conv + Frame A to Frame B (1) + Frame B to Local (7) + Projection", 0.131)
+_B = _FakeT("Conv + Frame C to Frame B (2) + Frame B to Local (1) + Projection", 0.14)
+_C = _FakeT("Conv + Frame D to Frame B (1) + Frame B to Local (1) + Projection", 0.14)
+
+
+def test_require_operation_default_is_first_candidate(monkeypatch):
+    """No keyword (or None): the top-ranked candidate, exactly as before."""
+    _fake_tg(monkeypatch, [_A, _B, _C])
+    assert get_transformer("EPSG:4326", "EPSG:32612") is _A
+    assert get_transformer("EPSG:4326", "EPSG:32612", require_operation=None) is _A
+
+
+def test_require_operation_returns_the_named_candidate(monkeypatch):
+    _fake_tg(monkeypatch, [_A, _B, _C])
+    # a bare string is one name, not a sequence of characters
+    assert get_transformer("EPSG:4326", "EPSG:32612",
+                           require_operation="Frame B to Local (7)") is _A
+    # every name must be present; the match need not be PROJ's first choice
+    assert get_transformer("EPSG:4326", "EPSG:32612",
+                           require_operation=("Frame C to Frame B (2)",
+                                              "Frame B to Local (1)")) is _B
+    # a full description is itself a valid (unique) requirement
+    assert get_transformer("EPSG:4326", "EPSG:32612",
+                           require_operation=[_C.description]) is _C
+
+
+def test_require_operation_guards_a_reordered_ranking(monkeypatch):
+    """The reason for the keyword: a database update that reorders the candidates
+    changes the unguarded result and leaves the guarded one alone."""
+    _fake_tg(monkeypatch, [_B, _A, _C])
+    assert get_transformer("EPSG:4326", "EPSG:32612") is _B
+    assert get_transformer("EPSG:4326", "EPSG:32612",
+                           require_operation="Frame B to Local (7)") is _A
+
+
+def test_require_operation_no_match_raises(monkeypatch):
+    _fake_tg(monkeypatch, [_B, _C])
+    with pytest.raises(RequiredOperationError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (7)")
+    assert isinstance(ei.value, NoTransformPathError)  # existing handlers still catch it
+    assert "none of the 2 available candidates match" in str(ei.value)
+    assert _B.description in str(ei.value)
+    d = ei.value.diagnostics
+    assert d["require_operation"] == ["Frame B to Local (7)"] and d["matches"] == []
+    assert [c["name"] for c in d["candidates"]] == [_B.description, _C.description]
+
+
+def test_require_operation_no_match_names_the_missing_grid(monkeypatch):
+    blocked = _FakeOp(_A.description, [_FakeGrid("local_model.tif"), _FakeGrid("ok.tif", True)])
+    other = _FakeOp("Something else", [_FakeGrid("unrelated.tif")])
+    _fake_tg(monkeypatch, [_B, _C], unavailable=[blocked, other], best_available=False)
+    with pytest.warns(UserWarning, match="Best transform"):
+        with pytest.raises(RequiredOperationError) as ei:
+            get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (7)")
+    msg = str(ei.value)
+    assert "1 matching operation(s) are unavailable" in msg
+    assert "local_model.tif" in msg and "unrelated.tif" not in msg and "ok.tif" not in msg
+
+
+def test_require_operation_ambiguous_raises(monkeypatch):
+    _fake_tg(monkeypatch, [_A, _B, _C])
+    with pytest.raises(RequiredOperationError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (1)")
+    assert "2 of 3 available candidates match" in str(ei.value)
+    assert ei.value.diagnostics["matches"] == [_B.description, _C.description]
+
+
+@pytest.mark.parametrize("bad", ["", "  ", [], (), [""], ["Frame B to Local (7)", ""], [7]])
+def test_require_operation_rejects_an_empty_requirement(monkeypatch, bad):
+    """An empty name would match every candidate: refuse it, do not select."""
+    _fake_tg(monkeypatch, [_A])
+    with pytest.raises(ValueError, match="require_operation"):
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation=bad)
+
+
+def test_require_operation_empty_group_still_no_path(monkeypatch):
+    """With nothing available the existing error is raised, not the name error."""
+    _fake_tg(monkeypatch, [], best_available=False)
+    with pytest.raises(NoTransformPathError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (7)")
+    assert not isinstance(ei.value, RequiredOperationError)
+
+
+def test_require_operation_every_real_candidate_is_reachable():
+    """Real PROJ: naming a candidate's full description returns that candidate."""
+    from pyproj.aoi import AreaOfInterest
+    from pyproj.transformer import TransformerGroup
+
+    src, dst, aoi = "EPSG:9989", "EPSG:4937", (8.0, 61.0, 9.0, 62.0)
+    try:
+        tg = TransformerGroup(src, dst, area_of_interest=AreaOfInterest(*aoi),
+                              allow_ballpark=False, always_xy=True)
+    except Exception as e:  # noqa: BLE001 — EPSG:9989 needs a recent PROJ database
+        pytest.skip(f"{src} -> {dst} not resolvable in this PROJ: {e}")
+    names = [t.description for t in tg.transformers]
+    if len(names) < 2 or len(set(names)) != len(names):
+        pytest.skip(f"need >= 2 distinctly named candidates, got {names}")
+    assert get_transformer(src, dst, aoi_bounds_4326=aoi).description == names[0]
+    pt = (8.3, 61.6, 1400.0, 2022.5)
+    for ref in tg.transformers:
+        got = get_transformer(src, dst, aoi_bounds_4326=aoi, require_operation=ref.description)
+        assert got.description == ref.description and got.accuracy == ref.accuracy
+        np.testing.assert_allclose(got.transform(*pt)[:3], ref.transform(*pt)[:3],
+                                   rtol=0, atol=1e-9, equal_nan=True)
+
+
+# Published national routes from ITRF2020 at epoch, pinned by name. Expected
+# values: this route evaluated with PROJ 9.9.0 (E, N in m; H in m).
+_NZ_LEGS = ("Inverse of ITRF2014 to ITRF2020 (1)", "ITRF2014 to ITRF96 (2)",
+            "ITRF96 to NZGD2000 (7)", "NZGD2000 to NZVD2016 height (2)")
+_NO_LEGS = ("ITRF2020 to ETRF2014 (1)", "ETRF2014 to NKG_ETRF14 (1)",
+            "NKG_ETRF14 to ETRS89-NOR [EUREF89] (1)", "ETRS89-NOR [EUREF89] to NN2000:2018 height (1)")
+_NATIONAL = {
+    "nz": ("EPSG:9989", "EPSG:2193+7839", (166.0, -47.5, 174.5, -40.4), _NZ_LEGS, [
+        ((169.6, -45.2, 500.0, 2019.5), (1332963.4216, 4989205.8095, 491.6853)),
+        ((172.5, -43.5, 100.0, 2025.5), (1559578.6832, 5183536.4689, 87.9101)),
+    ]),
+    "no": ("EPSG:9989", "EPSG:25833+5941", (4.0, 57.5, 13.0, 65.0), _NO_LEGS, [
+        ((8.3, 61.6, 1400.0, 2019.5), (144924.2604, 6847913.0128, 1351.9917)),
+        ((10.75, 59.9, 100.0, 2025.5), (262337.6392, 6647905.0285, 60.7329)),
+    ]),
+}
+
+
+@pytest.mark.parametrize("key", sorted(_NATIONAL))
+def test_require_operation_national_routes(key):
+    """ITRF2020 at epoch -> a national compound CRS: the named route is found
+    exactly once and reproduces recorded values; a wrong name is refused."""
+    from pyproj.aoi import AreaOfInterest
+    from pyproj.transformer import TransformerGroup
+
+    src, dst, aoi, legs, checks = _NATIONAL[key]
+    try:
+        tg = TransformerGroup(src, dst, area_of_interest=AreaOfInterest(*aoi),
+                              allow_ballpark=False, always_xy=True)
+    except Exception as e:  # noqa: BLE001
+        pytest.skip(f"{src} -> {dst} not resolvable in this PROJ: {e}")
+    if not any(all(n in t.description for n in legs) for t in tg.transformers):
+        pytest.skip(f"the {key} route is not available in this PROJ install (grids or database)")
+    t = get_transformer(src, dst, aoi_bounds_4326=aoi, require_operation=legs)
+    assert all(n in t.description for n in legs) and "allpark" not in t.description
+    for pt, want in checks:
+        np.testing.assert_allclose(t.transform(*pt)[:3], want, rtol=0, atol=2e-3)
+    with pytest.raises(RequiredOperationError):
+        get_transformer(src, dst, aoi_bounds_4326=aoi,
+                        require_operation=legs + ("no such operation (99)",))
 
 
 # ---------------------------------------------------------------------------

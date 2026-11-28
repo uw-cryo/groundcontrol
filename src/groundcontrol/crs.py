@@ -52,6 +52,7 @@ def _per_row(values):
 __all__ = [
     # errors
     "NoTransformPathError",
+    "RequiredOperationError",
     # decimal-year helpers (plan B9)
     "decyear",
     "decyear_inv",
@@ -117,6 +118,16 @@ class NoTransformPathError(RuntimeError):
         self.diagnostics = diagnostics or {}
 
 
+class RequiredOperationError(NoTransformPathError):
+    """The operation a caller required by name is not available exactly once.
+
+    Raised by :func:`get_transformer` when ``require_operation`` is given and
+    zero, or more than one, of the available candidates carry every required
+    name. A subclass of :class:`NoTransformPathError`, so existing handlers
+    still catch it; ``diagnostics`` lists the candidates that were offered.
+    """
+
+
 # ---------------------------------------------------------------------------
 # Decimal-year helpers (plan Appendix B9 — hardened spec)
 # ---------------------------------------------------------------------------
@@ -179,8 +190,21 @@ def decyear_inv(dy):
 # Fail-loud transformer selection (crs_implementation.md §2)
 # ---------------------------------------------------------------------------
 
+def _required_names(require_operation) -> tuple[str, ...]:
+    """Normalize ``require_operation`` to a tuple of non-empty strings."""
+    if require_operation is None:
+        return ()
+    names = (require_operation,) if isinstance(require_operation, str) else tuple(require_operation)
+    if not names or any(not isinstance(n, str) or not n.strip() for n in names):
+        raise ValueError(
+            "require_operation must be a non-empty string or a non-empty sequence of non-empty "
+            f"strings (got {require_operation!r}); an empty requirement would match every candidate")
+    return names
+
+
 def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
-                    allow_ensemble: bool = False) -> pyproj.Transformer:
+                    allow_ensemble: bool = False,
+                    require_operation=None) -> pyproj.Transformer:
     """Select the best available coordinate operation, loudly.
 
     Parameters
@@ -192,6 +216,20 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
         (EPSG:4326). ``pyproj.aoi.AreaOfInterest`` takes degrees — never pass
         projected bounds (crs_implementation §2). Per plan B7: use the bounds
         of the datum *subset* being transformed.
+    require_operation : optional str or sequence of str. Operation names that
+        must ALL appear in the selected operation's ``.description`` (plain
+        substring match, case-sensitive), e.g. ``("ITRF2014 to ITRF96 (2)",
+        "ITRF96 to NZGD2000 (7)")``, or one full description. Use it where
+        PROJ offers several non-ballpark routes that differ by more than the
+        work can tolerate: without it the top-ranked candidate is returned,
+        and that ranking can rest on a few millimeters of stated accuracy and
+        can change with the PROJ database. Exactly one available candidate
+        must match; it is returned even when PROJ ranks another first. Zero
+        or several matches raise :class:`RequiredOperationError` listing the
+        candidates (and any matching operation that is unavailable for a
+        missing grid). A substring cannot tell an operation from its inverse
+        ("X to Y (1)" also matches "Inverse of X to Y (1)"); the CRS pair
+        fixes the direction. Default ``None``: selection is unchanged.
 
     Returns a single-operation transformer from the ``TransformerGroup`` (its
     ``.definition``/``.accuracy`` are real — a multi-candidate ``from_crs``
@@ -211,6 +249,7 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
     product), not ``allow_ensemble=True``, which accepts the null operation on
     the record (WARNING) for the rare case where 2 m is genuinely enough.
     """
+    required = _required_names(require_operation)
     cmp = compare_frames(source_crs, target_crs)
     if cmp.ensemble_vs_realization:
         if _is_wgs84_ensemble(horizontal_2d(source_crs)):
@@ -259,6 +298,40 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
             stacklevel=2,
         )
     chosen = tg.transformers[0]
+    if required:
+        matches = [t for t in tg.transformers if all(n in t.description for n in required)]
+        if len(matches) != 1:
+            diag = {
+                "source_crs": str(source_crs),
+                "target_crs": str(target_crs),
+                "aoi_bounds_4326": aoi_bounds_4326,
+                "require_operation": list(required),
+                "candidates": [{"name": t.description, "accuracy": t.accuracy}
+                               for t in tg.transformers],
+                "matches": [t.description for t in matches],
+                "unavailable_operations": unavailable,
+            }
+            blocked = [u for u in unavailable if all(n in u["name"] for n in required)]
+            if matches:
+                why = (f"{len(matches)} of {len(tg.transformers)} available candidates match; "
+                       "name more of the route so that exactly one does")
+            else:
+                why = f"none of the {len(tg.transformers)} available candidates match"
+                if blocked:
+                    why += (f"; {len(blocked)} matching operation(s) are unavailable (missing "
+                            f"grids: {sorted({g for u in blocked for g in u['grids']})})")
+            msg = (
+                f"Required operation {list(required)!r} for {source_crs!r} -> {target_crs!r}: "
+                f"{why}. No other operation is substituted. Available: "
+                + " || ".join(t.description for t in tg.transformers)
+            )
+            logger.error(msg, extra={"diagnostics": diag})
+            raise RequiredOperationError(msg, diag)
+        chosen = matches[0]
+        if chosen is not tg.transformers[0]:
+            logger.info(
+                "require_operation selected a candidate PROJ does not rank first (PROJ's first: "
+                "%s | accuracy %s m)", tg.transformers[0].description, tg.transformers[0].accuracy)
     logger.info(
         "transform selected: %s -> %s | %s | accuracy %s m | candidates %d, unavailable %d",
         source_crs, target_crs, chosen.description, chosen.accuracy,

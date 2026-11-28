@@ -31,6 +31,9 @@ realizations per datum through NADCON5, validated against NGS NCAT to under 1 cm
 `landing_crs=` overrides the interim frame for non-CONUS AOIs, so Nepal lands at ITRF.
 `get_transformer` refuses a WGS 84 ensemble against a realization until the realization is
 declared, because PROJ resolves that pair with a null operation of 2 m stated accuracy.
+`require_operation=` pins the selection by operation name where PROJ offers several
+non-ballpark routes (national frames with deformation models): exactly one available
+candidate must carry every named operation, or `RequiredOperationError` is raised.
 
 **Epoch propagation.** `propagate_epoch` moves control in a dynamic frame to the target
 epoch with a velocity ladder: per-point MIDAS ENU velocities, then a plate-motion model

@@ -33,7 +33,9 @@ realizations per datum through NADCON5, validated against NGS NCAT to under 1 cm
 declared, because PROJ resolves that pair with a null operation of 2 m stated accuracy.
 `require_operation=` pins the selection by operation name where PROJ offers several
 non-ballpark routes (national frames with deformation models): exactly one available
-candidate must carry every named operation, or `RequiredOperationError` is raised.
+candidate must carry every named operation as a leg, or `RequiredOperationError` is raised.
+Names are those of the installed EPSG release, so a pin can raise after a PROJ update;
+the keyword is on `get_transformer` only and is not forwarded by `transform_points`.
 
 **Epoch propagation.** `propagate_epoch` moves control in a dynamic frame to the target
 epoch with a velocity ladder: per-point MIDAS ENU velocities, then a plate-motion model

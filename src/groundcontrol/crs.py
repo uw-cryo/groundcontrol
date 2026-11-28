@@ -190,16 +190,53 @@ def decyear_inv(dy):
 # Fail-loud transformer selection (crs_implementation.md §2)
 # ---------------------------------------------------------------------------
 
+#: pyproj appends this to ``Transformer.description`` under ``always_xy=True``;
+#: the names of unavailable operations do not carry it.
+_AXIS_SUFFIX = " (with axis order normalized for visualization)"
+_LEG_SEP = " + "
+
+
+def _strip_axis_suffix(text: str) -> str:
+    return text[: -len(_AXIS_SUFFIX)] if text.endswith(_AXIS_SUFFIX) else text
+
+
 def _required_names(require_operation) -> tuple[str, ...]:
-    """Normalize ``require_operation`` to a tuple of non-empty strings."""
+    """Normalize ``require_operation`` to a tuple of operation names."""
     if require_operation is None:
         return ()
-    names = (require_operation,) if isinstance(require_operation, str) else tuple(require_operation)
-    if not names or any(not isinstance(n, str) or not n.strip() for n in names):
+    if isinstance(require_operation, str):
+        names = (require_operation,)
+    else:
+        try:
+            names = tuple(require_operation)
+        except TypeError:
+            names = None
+    if names is None or any(not isinstance(n, str) for n in names):
         raise ValueError(
-            "require_operation must be a non-empty string or a non-empty sequence of non-empty "
-            f"strings (got {require_operation!r}); an empty requirement would match every candidate")
-    return names
+            "require_operation must be an operation name (str) or a sequence of them "
+            f"(got {require_operation!r})")
+    if not names or any(not n.strip() for n in names):
+        raise ValueError(
+            f"require_operation is empty or holds an empty name (got {require_operation!r}); "
+            "an empty requirement would match every candidate")
+    if any(n != n.strip() for n in names):
+        raise ValueError(
+            f"require_operation names must not have leading or trailing whitespace "
+            f"(got {require_operation!r})")
+    return tuple(_strip_axis_suffix(n) for n in names)
+
+
+def _has_operations(description: str, names) -> bool:
+    """True when every name is a whole leg (or a run of whole legs) of ``description``.
+
+    A PROJ description joins its legs with ``" + "``. A name matches only
+    between leg boundaries, so a fragment (``"(7)"``, ``"Saba to WGS 84 (1)"``
+    inside ``"BES2020 Saba to WGS 84 (1)"``) or a forward name against its
+    ``"Inverse of ..."`` leg does not; operation names that themselves contain
+    ``" + "`` and a full description still do.
+    """
+    text = _LEG_SEP + _strip_axis_suffix(description) + _LEG_SEP
+    return all(_LEG_SEP + n + _LEG_SEP in text for n in names)
 
 
 def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
@@ -217,19 +254,29 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
         projected bounds (crs_implementation §2). Per plan B7: use the bounds
         of the datum *subset* being transformed.
     require_operation : optional str or sequence of str. Operation names that
-        must ALL appear in the selected operation's ``.description`` (plain
-        substring match, case-sensitive), e.g. ``("ITRF2014 to ITRF96 (2)",
-        "ITRF96 to NZGD2000 (7)")``, or one full description. Use it where
-        PROJ offers several non-ballpark routes that differ by more than the
-        work can tolerate: without it the top-ranked candidate is returned,
-        and that ranking can rest on a few millimeters of stated accuracy and
-        can change with the PROJ database. Exactly one available candidate
-        must match; it is returned even when PROJ ranks another first. Zero
-        or several matches raise :class:`RequiredOperationError` listing the
+        must ALL be legs of the selected operation, e.g. ``("ITRF2014 to
+        ITRF96 (2)", "ITRF96 to NZGD2000 (7)")``. Use it where PROJ offers
+        several non-ballpark routes that differ by more than the work can
+        tolerate: without it the top-ranked candidate is returned, and that
+        ranking can rest on a few millimeters of stated accuracy and can
+        change with the PROJ database. Exactly one available candidate must
+        match; it is returned even when PROJ ranks another first. Zero or
+        several matches raise :class:`RequiredOperationError` listing the
         candidates (and any matching operation that is unavailable for a
-        missing grid). A substring cannot tell an operation from its inverse
-        ("X to Y (1)" also matches "Inverse of X to Y (1)"); the CRS pair
-        fixes the direction. Default ``None``: selection is unchanged.
+        missing grid). Default ``None``: selection is unchanged.
+
+        Matching is exact and case-sensitive per leg of ``.description``
+        (legs are joined by ``" + "``): write each name as it appears there,
+        including a leading ``"Inverse of "``. A fragment of a name does not
+        match. Legs you do not name are NOT excluded, so a match may carry
+        further steps: check ``.accuracy`` and ``.description`` of the result,
+        or pass the complete description as the single name to pin the whole
+        route. Names belong to an EPSG database release (operations are
+        renamed between releases, and pyproj versions decorate descriptions
+        differently), so a pin written against one PROJ can raise on another;
+        that is the intended loud outcome, and leg names survive more
+        releases than a full description. Only this function takes the
+        keyword; :func:`transform_points` and the assess path do not forward it.
 
     Returns a single-operation transformer from the ``TransformerGroup`` (its
     ``.definition``/``.accuracy`` are real — a multi-candidate ``from_crs``
@@ -289,17 +336,9 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
         )
         logger.error(msg, extra={"diagnostics": diag})
         raise NoTransformPathError(msg, diag)
-    if not tg.best_available:
-        missing = sorted({g for u in unavailable for g in u["grids"]})
-        warnings.warn(
-            f"Best transform {source_crs!r} -> {target_crs!r} unavailable (missing grids: "
-            f"{missing}); using an available lower-accuracy operation. "
-            "Provision grids for full accuracy.",
-            stacklevel=2,
-        )
     chosen = tg.transformers[0]
     if required:
-        matches = [t for t in tg.transformers if all(n in t.description for n in required)]
+        matches = [t for t in tg.transformers if _has_operations(t.description, required)]
         if len(matches) != 1:
             diag = {
                 "source_crs": str(source_crs),
@@ -311,7 +350,7 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
                 "matches": [t.description for t in matches],
                 "unavailable_operations": unavailable,
             }
-            blocked = [u for u in unavailable if all(n in u["name"] for n in required)]
+            blocked = [u for u in unavailable if _has_operations(u["name"], required)]
             if matches:
                 why = (f"{len(matches)} of {len(tg.transformers)} available candidates match; "
                        "name more of the route so that exactly one does")
@@ -320,10 +359,13 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
                 if blocked:
                     why += (f"; {len(blocked)} matching operation(s) are unavailable (missing "
                             f"grids: {sorted({g for u in blocked for g in u['grids']})})")
+            shown = [t.description for t in tg.transformers[:10]]
+            more = len(tg.transformers) - len(shown)
             msg = (
                 f"Required operation {list(required)!r} for {source_crs!r} -> {target_crs!r}: "
                 f"{why}. No other operation is substituted. Available: "
-                + " || ".join(t.description for t in tg.transformers)
+                + " || ".join(shown)
+                + (f" || ... and {more} more (all in .diagnostics['candidates'])" if more else "")
             )
             logger.error(msg, extra={"diagnostics": diag})
             raise RequiredOperationError(msg, diag)
@@ -332,6 +374,15 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
             logger.info(
                 "require_operation selected a candidate PROJ does not rank first (PROJ's first: "
                 "%s | accuracy %s m)", tg.transformers[0].description, tg.transformers[0].accuracy)
+    if not tg.best_available:
+        # after the name guard: a refused requirement uses no operation at all
+        missing = sorted({g for u in unavailable for g in u["grids"]})
+        warnings.warn(
+            f"Best transform {source_crs!r} -> {target_crs!r} unavailable (missing grids: "
+            f"{missing}); using an available lower-accuracy operation. "
+            "Provision grids for full accuracy.",
+            stacklevel=2,
+        )
     logger.info(
         "transform selected: %s -> %s | %s | accuracy %s m | candidates %d, unavailable %d",
         source_crs, target_crs, chosen.description, chosen.accuracy,

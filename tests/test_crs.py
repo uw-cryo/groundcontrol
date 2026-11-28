@@ -199,12 +199,28 @@ def test_require_operation_no_match_names_the_missing_grid(monkeypatch):
     blocked = _FakeOp(_A.description, [_FakeGrid("local_model.tif"), _FakeGrid("ok.tif", True)])
     other = _FakeOp("Something else", [_FakeGrid("unrelated.tif")])
     _fake_tg(monkeypatch, [_B, _C], unavailable=[blocked, other], best_available=False)
+    import warnings as _w
+
+    full_decorated = _A.description + " (with axis order normalized for visualization)"
+    for req in ("Frame B to Local (7)",
+                ("Frame A to Frame B (1)", "Frame B to Local (7)"),
+                full_decorated):  # as copied from Transformer.description
+        with _w.catch_warnings():
+            _w.simplefilter("error")  # nothing is used, so no "using a lower-accuracy" warning
+            with pytest.raises(RequiredOperationError) as ei:
+                get_transformer("EPSG:4326", "EPSG:32612", require_operation=req)
+        msg = str(ei.value)
+        assert "1 matching operation(s) are unavailable" in msg, req
+        assert "local_model.tif" in msg and "unrelated.tif" not in msg and "ok.tif" not in msg
+    # an unavailable operation carrying only one of two names is not reported as the match
+    with pytest.raises(RequiredOperationError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612",
+                        require_operation=("Frame B to Local (7)", "Frame Z to Frame B (1)"))
+    assert "are unavailable" not in str(ei.value)
+    # a successful selection still warns that a better operation is unavailable
     with pytest.warns(UserWarning, match="Best transform"):
-        with pytest.raises(RequiredOperationError) as ei:
-            get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (7)")
-    msg = str(ei.value)
-    assert "1 matching operation(s) are unavailable" in msg
-    assert "local_model.tif" in msg and "unrelated.tif" not in msg and "ok.tif" not in msg
+        assert get_transformer("EPSG:4326", "EPSG:32612",
+                               require_operation="Frame C to Frame B (2)") is _B
 
 
 def test_require_operation_ambiguous_raises(monkeypatch):
@@ -215,9 +231,48 @@ def test_require_operation_ambiguous_raises(monkeypatch):
     assert ei.value.diagnostics["matches"] == [_B.description, _C.description]
 
 
-@pytest.mark.parametrize("bad", ["", "  ", [], (), [""], ["Frame B to Local (7)", ""], [7]])
+@pytest.mark.parametrize("fragment", [
+    "x",                       # a letter of pyproj's own "axis order" decoration
+    "(7)", "Local (7)",        # the tail of a leg
+    "Frame B to Local",        # a leg without its variant number
+    "Frame B to Local (7",     # truncated: would also reach (70)-(79)
+    "Inverse of Frame B to Local (7)",  # the inverse is a different leg
+    "frame b to local (7)",    # case
+])
+def test_require_operation_matches_whole_legs_only(monkeypatch, fragment):
+    deco = " (with axis order normalized for visualization)"
+    _fake_tg(monkeypatch, [_FakeT(_A.description + deco)])
+    with pytest.raises(RequiredOperationError):
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation=fragment)
+
+
+def test_require_operation_leg_forms(monkeypatch):
+    deco = " (with axis order normalized for visualization)"
+    inv = _FakeT("Inverse of Frame B to Local (7) + Local to Local + height (1)" + deco)
+    fwd = _FakeT("Frame B to Local (7) + Projection" + deco)
+    _fake_tg(monkeypatch, [inv, fwd])
+    g = lambda req: get_transformer("EPSG:4326", "EPSG:32612", require_operation=req)  # noqa: E731
+    assert g("Frame B to Local (7)") is fwd            # not the inverse leg
+    assert g("Inverse of Frame B to Local (7)") is inv
+    assert g("Local to Local + height (1)") is inv     # a name that itself contains " + "
+    assert g("Projection") is fwd                      # last leg, before the decoration
+    assert g(fwd.description) is fwd                   # full description, decoration and all
+    assert g("Frame B to Local (7) + Projection") is fwd
+
+
+def test_require_operation_long_candidate_list_is_capped(monkeypatch):
+    _fake_tg(monkeypatch, [_FakeT(f"Leg {i} (1) + Projection") for i in range(25)])
+    with pytest.raises(RequiredOperationError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation="Leg 99 (1)")
+    assert "and 15 more" in str(ei.value) and "Leg 12 (1)" not in str(ei.value)
+    assert len(ei.value.diagnostics["candidates"]) == 25
+
+
+@pytest.mark.parametrize("bad", ["", "  ", [], (), [""], ["Frame B to Local (7)", ""], [7], 7,
+                                 True, b"Frame B to Local (7)", " Frame B to Local (7)",
+                                 "Frame B to Local (7)\n"])
 def test_require_operation_rejects_an_empty_requirement(monkeypatch, bad):
-    """An empty name would match every candidate: refuse it, do not select."""
+    """An empty or malformed name is refused (ValueError), never used to select."""
     _fake_tg(monkeypatch, [_A])
     with pytest.raises(ValueError, match="require_operation"):
         get_transformer("EPSG:4326", "EPSG:32612", require_operation=bad)
@@ -261,11 +316,11 @@ _NZ_LEGS = ("Inverse of ITRF2014 to ITRF2020 (1)", "ITRF2014 to ITRF96 (2)",
 _NO_LEGS = ("ITRF2020 to ETRF2014 (1)", "ETRF2014 to NKG_ETRF14 (1)",
             "NKG_ETRF14 to ETRS89-NOR [EUREF89] (1)", "ETRS89-NOR [EUREF89] to NN2000:2018 height (1)")
 _NATIONAL = {
-    "nz": ("EPSG:9989", "EPSG:2193+7839", (166.0, -47.5, 174.5, -40.4), _NZ_LEGS, [
+    "nz": ("EPSG:9989", "EPSG:2193+7839", (166.0, -47.5, 174.5, -40.4), _NZ_LEGS, 0.131, [
         ((169.6, -45.2, 500.0, 2019.5), (1332963.4216, 4989205.8095, 491.6853)),
         ((172.5, -43.5, 100.0, 2025.5), (1559578.6832, 5183536.4689, 87.9101)),
     ]),
-    "no": ("EPSG:9989", "EPSG:25833+5941", (4.0, 57.5, 13.0, 65.0), _NO_LEGS, [
+    "no": ("EPSG:9989", "EPSG:25833+5941", (4.0, 57.5, 13.0, 65.0), _NO_LEGS, 0.029, [
         ((8.3, 61.6, 1400.0, 2019.5), (144924.2604, 6847913.0128, 1351.9917)),
         ((10.75, 59.9, 100.0, 2025.5), (262337.6392, 6647905.0285, 60.7329)),
     ]),
@@ -279,16 +334,26 @@ def test_require_operation_national_routes(key):
     from pyproj.aoi import AreaOfInterest
     from pyproj.transformer import TransformerGroup
 
-    src, dst, aoi, legs, checks = _NATIONAL[key]
+    import pyproj
+
+    src, dst, aoi, legs, max_acc, checks = _NATIONAL[key]
     try:
         tg = TransformerGroup(src, dst, area_of_interest=AreaOfInterest(*aoi),
                               allow_ballpark=False, always_xy=True)
     except Exception as e:  # noqa: BLE001
         pytest.skip(f"{src} -> {dst} not resolvable in this PROJ: {e}")
     if not any(all(n in t.description for n in legs) for t in tg.transformers):
-        pytest.skip(f"the {key} route is not available in this PROJ install (grids or database)")
+        # The New Zealand names are in every EPSG release CI installs, so with
+        # grid download on, absence is a failure, not a skip. The Norway names
+        # are EPSG v13 (PROJ >= 9.9): older databases name these legs differently.
+        if key == "nz" and pyproj.network.is_network_enabled():
+            pytest.fail(f"the nz route is missing with PROJ_NETWORK on: "
+                        f"{[t.description for t in tg.transformers]}")
+        pytest.skip(f"the {key} route is not offered by PROJ {pyproj.proj_version_str} "
+                    "(leg names of a newer EPSG release, or grids not on disk)")
     t = get_transformer(src, dst, aoi_bounds_4326=aoi, require_operation=legs)
     assert all(n in t.description for n in legs) and "allpark" not in t.description
+    assert 0 <= t.accuracy <= max_acc + 1e-9  # no extra degraded leg rode along
     for pt, want in checks:
         np.testing.assert_allclose(t.transform(*pt)[:3], want, rtol=0, atol=2e-3)
     with pytest.raises(RequiredOperationError):

@@ -1,11 +1,25 @@
 # Migrate control-point preparation into `uw-cryo/groundcontrol`
 
+> **Status (2026-11-30):** this is the plan written in June 2026, before the first release, and
+> it is kept as a record. The package (v0.4.1) differs from it in these places:
+>
+> - The CRS code does not reuse the 3D CRS guide's WKT files. `geodesy.build_utm_realization_3d`
+>   and its `build_utm_*` wrappers build the 3D UTM CRSs with pyproj, because the WKT text
+>   substitution they replaced kept the northern false northing (0) for southern-hemisphere
+>   zones. Nothing in `src/` uses the guide's `globaldems/COP30_hh_7912.vrt`.
+> - `docs/crs_datum_epochs.md` and `docs/accuracy_methods.md` were not written. The same topics
+>   are in `docs/crs_implementation.md` and `docs/accuracy_conventions.md`.
+> - `crs.explain()`, the `--explain` option and `crs.replay()` are not implemented.
+>
+> For the methods behind the CRS handling, see the 3D CRS guide at
+> https://uw-cryo.github.io/3D_CRS_Transformation_Resources/.
+
 ## Context
 
 Ground-control preparation logic is currently scattered across two project repos and is hard
 to reuse for a new AOI:
 
-- **`~/src/casagrande`** — NGS/OPUS point fetching, AOI-aware CRS/datum transforms, epoch
+- **`casagrande`** (a private project repo) — NGS/OPUS point fetching, AOI-aware CRS/datum transforms, epoch
   handling, and KML/CSV export, all living inside the `noaa_ngs_gps_api_CasaGrande.ipynb`
   notebook (plus a few generic helpers in scripts).
 - **A private DEM-accuracy repo** — USGS 3DEP checkpoint loading and the accuracy-assessment primitives
@@ -16,22 +30,22 @@ to reuse for a new AOI:
 Several existing uw-cryo repos are **reused/referenced, not duplicated** (the user explicitly
 does not want to re-implement what these already cover):
 
-- **`~/src/3D_CRS_Transformation_Resources`** (canonical:
-  https://github.com/uw-cryo/3D_CRS_Transformation_Resources) — a Jupyter Book / Pixi reference
+- **[`uw-cryo/3D_CRS_Transformation_Resources`](https://github.com/uw-cryo/3D_CRS_Transformation_Resources)**
+  (site: https://uw-cryo.github.io/3D_CRS_Transformation_Resources/) — a MyST / Pixi reference
   site (NOT pip-installable). Authoritative on datum/epoch/geoid handling: documented PROJ-pipeline
   recipes (e.g. NAD83(2011) NAVD88 → ITRF2014 via Helmert `t_epoch=2010` + GEOID18 `vgridshift`),
   custom 3D-UTM `.wkt` files under `3dep/`, hosted global-DEM reproject VRTs under `globaldems/`
   (e.g. `COP30_hh_7912.vrt`), geoid COG URLs at cdn.proj.org, theory in `essentials/`.
-- **`~/src/fetch_dem`** (small pip pkg `fetch_dem`, `opentopo_utils.get_dem()` + CLI) — fetches
+- **[`uw-cryo/fetch_dem`](https://github.com/uw-cryo/fetch_dem)** (small pip pkg `fetch_dem`, `opentopo_utils.get_dem()` + CLI) — fetches
   global DEMs (COP30/COP90/NASADEM/SRTM/ALOS…) via the **OpenTopography API** and, importantly,
   carries explicit horizontal+vertical datum bookkeeping (COP30 → `EPSG:4326`+`EPSG:3855`
   EGM2008 orthometric; NASADEM → EGM96; `_E` ellipsoidal variants via local geoid conversion).
   Lightweight (requests + GDAL); needs an `OT_API_KEY` (demo key exists).
-- **`~/src/lidar_tools`** (pip/conda `lidar_tools`, CLI `lidar-tools rasterize`) — fetches USGS
+- **[`uw-cryo/lidar_tools`](https://github.com/uw-cryo/lidar_tools)** (pip/conda `lidar_tools`, CLI `lidar-tools rasterize`) — fetches USGS
   3DEP lidar via EPT and rasterizes to DSM/DTM COGs for an AOI; also has `get_copernicus_dem`,
   `get_esa_worldcover`, `confirm_3dep_vertical` (COP30-vs-DEM bare-ground datum check),
   `tap_bounds`, UTM-G2139 WKT helpers. Heavy (PDAL/conda env, AWS-bound) and under active cleanup.
-- **`~/src/coincident`** (pip/conda `coincident`) — Planetary-Computer STAC fetch of COP30/NASADEM
+- **[`uw-cryo/coincident`](https://github.com/uw-cryo/coincident)** (pip/conda `coincident`) — Planetary-Computer STAC fetch of COP30/NASADEM
   with `load_dem_7912()` (reproject-on-read to ellipsoid via the `globaldems/` VRT) and
   `sample_dem_at_points()`. Keyless but pulls the heavier STAC stack; a v2 alternative backend.
 
@@ -44,10 +58,10 @@ a standalone, reusable library + thin wrapper scripts whose objective is:
 
 This is an **accuracy-assessment + control-fetch** library, **not** an ASP GCP-injection tool.
 
-> **Self-contained note (for remote refinement / Ultraplan):** the source repos under `~/src`
+> **Self-contained note (for remote refinement / Ultraplan):** the local clones of the source repos
 > referenced below are not accessible to a cloud agent. The verbatim functions, exact API
 > endpoints, file schemas, and CRS recipes the migration reuses are embedded in **Appendix A** at
-> the end of this plan, so it can be refined and implemented without local `~/src` access.
+> the end of this plan, so it can be refined and implemented without access to those clones.
 
 > **Reconciliation note (2026-06-26):** this file is the merge of the original local plan and the
 > Ultraplan adversarial-review pass. Ultraplan preserved Appendix A verbatim and added: the
@@ -482,7 +496,7 @@ vertical frame.
 - the private repo's `crs_datum_epochs.md` → `docs/crs_datum_epochs.md` (datum/epoch handling reference);
   keep it short and **link out** to `3D_CRS_Transformation_Resources` pages for the full theory.
 - the private repo's 3DEP lidar-report notes accuracy numbers → `docs/accuracy_methods.md` (regression refs)
-- Reference (do not vendor) `~/src/3D_CRS_Transformation_Resources` (uw-cryo) for the
+- Reference (do not vendor) `uw-cryo/3D_CRS_Transformation_Resources` for the
   canonical datum-transform WKTs/recipes used in CRS/epoch handling.
 
 ## CLI wrapper scripts
@@ -739,7 +753,7 @@ in this environment, so the deliverables must include committed fixtures:
 
 ---
 
-## Appendix A — Embedded source extracts (plan is self-contained; no `~/src` access required)
+## Appendix A — Embedded source extracts (plan is self-contained; no access to the local clones required)
 
 Verbatim functions / exact specs the migration reuses, lifted from the local repos a cloud agent
 cannot see. Each block notes its origin and destination module. Refactor into the package layout

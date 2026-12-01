@@ -61,10 +61,10 @@ acceptable as a transition state.
 
 ## Packaging constraint (why lidar_tools is untouched today)
 
-lidar_tools is conda/pixi-first and public; groundcontrol is setuptools/PyPI
-and currently a **private** repo. Making lidar_tools depend on groundcontrol
-would break public installs until groundcontrol is published (PyPI or
-conda-forge) or the repo goes public. lidar_tools does not import
+lidar_tools is conda/pixi-first and public; groundcontrol is a public
+setuptools package that is not yet published on PyPI or conda-forge (it
+installs from a git tag). Making lidar_tools depend on groundcontrol
+would break public installs until groundcontrol is published. lidar_tools does not import
 groundcontrol today, so it keeps working untouched until it opts in; when it
 does, the duplicated general-purpose symbols in its geodesy.py should become
 thin re-exports of `groundcontrol.geodesy` (or be deleted with the imports

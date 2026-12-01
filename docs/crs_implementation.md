@@ -7,6 +7,12 @@ reproduced locally against **pyproj 3.7.2 / PROJ 9.7.1 / EPSG v12.029 / GDAL 3.1
 geopandas 1.1.2**; everything else is doc-cited. There are many incorrect CRS resources online —
 the authorities used here are proj.org, pyproj docs, gdal.org, PROJ source, and NGS/IERS.
 
+The methods behind these directives are explained, with worked examples, in the
+[3D CRS guide](https://uw-cryo.github.io/3D_CRS_Transformation_Resources/)
+([uw-cryo/3D_CRS_Transformation_Resources](https://github.com/uw-cryo/3D_CRS_Transformation_Resources)).
+This file records how groundcontrol implements them. The guide is for learning the methods and
+groundcontrol is for applying them, so a disagreement between the two is a bug in one of them.
+
 ## 1. The two-stage epoch model — the precise scope of PROJ's epoch support
 
 **PROJ is epoch-aware, but only for what EPSG gives it** (re-verified 2026-07-03 on two

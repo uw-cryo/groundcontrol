@@ -168,7 +168,8 @@ def build_utm_realization_3d(utm_epsg: int, base_epsg: int, base_name: str) -> C
     promoted to 3D (ellipsoidal heights). Programmatic construction keeps the
     hemisphere's false northing correct — the WKT-template text substitution
     this replaced silently kept the northern false northing (0) for
-    southern-hemisphere zones.
+    southern-hemisphere zones. The 3D CRS guide builds the same CRS by editing
+    WKT: https://uw-cryo.github.io/3D_CRS_Transformation_Resources/wkts#custom-crs
     """
     label = utm_zone_label(utm_epsg)
     zone, hemisphere = label[:-1], label[-1]

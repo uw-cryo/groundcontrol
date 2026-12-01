@@ -2,8 +2,11 @@
 
 Implements the verified directives in docs/crs_implementation.md — the
 fail-loud transformer pattern (§2), decimal-year helpers (plan B9), and the
-two-stage epoch model (§1). Recipes follow uw-cryo/3D_CRS_Transformation_Resources;
-theory is cited there, not re-documented here.
+two-stage epoch model (§1). Recipes follow the 3D CRS guide
+(uw-cryo/3D_CRS_Transformation_Resources,
+https://uw-cryo.github.io/3D_CRS_Transformation_Resources/), which explains the
+methods with worked examples; this module cites the guide and does not
+re-document them.
 
 TODO(D6): the tt rule (which epoch feeds the 4D time argument) is PROVISIONAL —
 see docs/crs_implementation.md §1. Validate numerically against the CRS fixtures
@@ -210,6 +213,8 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
     ``EPSG:9989`` for ICESat-2, ``--vdatum ellipsoid:<realization>`` for a
     product), not ``allow_ensemble=True``, which accepts the null operation on
     the record (WARNING) for the rare case where 2 m is genuinely enough.
+    The 3D CRS guide shows the ensemble's effect on one point:
+    https://uw-cryo.github.io/3D_CRS_Transformation_Resources/transformations#ensemble-target
     """
     cmp = compare_frames(source_crs, target_crs)
     if cmp.ensemble_vs_realization:

@@ -450,3 +450,81 @@ def _horizontal_report(de, dn, nmad_mult: float) -> dict:
         )
     return out
 
+
+# Display names for the keys of error_report and error_report_3d: ONE table, so
+# every figure, table and report prints a statistic under the same name. Each row
+# is (display name, kind); kind is "count" (integer, no unit), "signed" (a length
+# that can be negative, printed with its sign) or "length". Definitions and the
+# rules on which name may be used for which value: docs/accuracy_conventions.md.
+STAT_LABELS = {
+    "n": ("n", "count"),
+    "n_used": ("n used", "count"),
+    "n_outliers": ("n outliers", "count"),
+    "median": ("median", "signed"),
+    "nmad": ("NMAD", "length"),
+    "mean": ("mean", "signed"),
+    "std": ("std", "length"),
+    "rmse": ("RMSE", "length"),
+    "le90": ("LE90", "length"),
+    "le95": ("LE95", "length"),
+    "rmse_robust": ("robust RMSE", "length"),
+    "q683_abs": ("68.3% quantile of |error|", "length"),
+    "q95_abs": ("95% quantile of |error|", "length"),
+    "le90_about_median": ("LE90 about the median", "length"),
+    "bias_2d": ("horizontal bias", "length"),
+    "bias_3d": ("3D bias", "length"),
+    "rmse_r": ("RMSE_r", "length"),
+    "rmse_3d": ("RMSE_3D", "length"),
+    "ce90_empirical": ("CE90", "length"),
+    "ce95_empirical": ("CE95", "length"),
+    "ce90_formula": ("CE90 from RMSE", "length"),
+    "ce95_formula": ("CE95 from RMSE", "length"),
+    "le90_empirical": ("LE90", "length"),
+    "le95_empirical": ("LE95", "length"),
+    "le90_formula": ("LE90 from RMSE", "length"),
+    "le95_formula": ("LE95 from RMSE", "length"),
+    "rmse_r_robust": ("robust RMSE_r", "length"),
+    "rmse_3d_robust": ("robust RMSE_3D", "length"),
+    "q632_r": ("63.2% quantile of radial error", "length"),
+    "ce90_about_median": ("CE90 about the median", "length"),
+    "median_e": ("median dE", "signed"),
+    "median_n": ("median dN", "signed"),
+    "median_u": ("median dU", "signed"),
+    "nmad_e": ("NMAD dE", "length"),
+    "nmad_n": ("NMAD dN", "length"),
+    "nmad_u": ("NMAD dU", "length"),
+}
+
+
+def stat_label(key: str) -> str:
+    """Display name of an :func:`error_report` / :func:`error_report_3d` key.
+
+    Raises ``KeyError`` for a key with no row in ``STAT_LABELS``: a statistic
+    this module does not define has no name here, and guessing one is how an
+    about-median CE90 gets printed as "CE90".
+    """
+    try:
+        return STAT_LABELS[key][0]
+    except KeyError:
+        raise KeyError(f"{key!r} is not a statistic of groundcontrol.accuracy "
+                       "(see STAT_LABELS)") from None
+
+
+def format_stat(key: str, value, unit: str = "m", decimals: int = 2, label: bool = True) -> str:
+    """One statistic as text: ``format_stat("rmse_robust", 0.1523)`` gives
+    ``"robust RMSE 0.15 m"``.
+
+    Counts print as integers without a unit; medians and the mean print with
+    their sign; a non-finite value prints as ``n/a``. ``unit`` is appended as
+    given (the reports do not know the unit of their input). ``label=False``
+    returns the value and unit alone, for table cells under a
+    :func:`stat_label` header.
+    """
+    name, kind = stat_label(key), STAT_LABELS[key][1]
+    if value is None or not np.isfinite(value):
+        text = "n/a"
+    elif kind == "count":
+        text = f"{int(value)}"
+    else:
+        text = f"{value:{'+' if kind == 'signed' else ''}.{decimals}f} {unit}".rstrip()
+    return f"{name} {text}" if label else text

@@ -210,5 +210,16 @@ per-axis `median` when the axes are missing in different rows.
 `resid_stats` is the older ungated helper and returns the population standard deviation
 (ddof=0); `error_report` returns the sample value (ddof=1).
 
+#### Display names
+
+`accuracy.STAT_LABELS` holds the display name of every key these reports return, and
+`accuracy.stat_label(key)` and `accuracy.format_stat(key, value, unit="m", decimals=2)` read it.
+Use them in figures, tables and reports instead of writing a label by hand, so that every
+consumer prints one statistic under one name. The table encodes the naming rules above:
+`rmse` is "RMSE" and `rmse_robust` is "robust RMSE"; `ce90_empirical` is "CE90" and
+`ce90_about_median` is "CE90 about the median". A key that is not in the table raises
+`KeyError`. A name does not say whether the outlier gate was applied, so state `nmad_mult`
+and `n_outliers` beside any gated value.
+
 TODO next round: `epoch_acc_m` from the stage-2 propagate_epoch tiers (MIDAS σ·Δt / field
 quality / PMM bound), kept separate from the fail-loud `epoch_residual_m` (unmodeled motion).

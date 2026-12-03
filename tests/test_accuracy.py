@@ -668,3 +668,35 @@ def test_horizontal_block_ce90_equals_standalone_ce90(mult):
     assert h["n"] == 428
     assert h["ce90_empirical"] == accuracy.ce90(e, n, nmad_mult=mult)
 
+
+def test_every_report_key_has_a_display_name():
+    """The label table is the one place a statistic is named: a new key without
+    a row fails here, so no consumer has to invent a label."""
+    rep = accuracy.error_report_3d(*(np.arange(40.0),) * 3)
+    keys = {k for block in rep.values() for k in block} | set(accuracy.error_report([1.0, 2.0]))
+    keys.discard("ce_form")  # a string flag, not a statistic
+    assert keys == set(accuracy.STAT_LABELS)
+    # the names that must never be confused
+    assert accuracy.stat_label("rmse") == "RMSE"
+    assert accuracy.stat_label("rmse_robust") == "robust RMSE"
+    assert accuracy.stat_label("ce90_empirical") == "CE90"
+    assert accuracy.stat_label("ce90_about_median") == "CE90 about the median"
+    assert accuracy.stat_label("le90") == accuracy.stat_label("le90_empirical") == "LE90"
+    assert accuracy.stat_label("le90_about_median") == "LE90 about the median"
+    labels = [v[0] for k, v in accuracy.STAT_LABELS.items() if k not in ("le90", "le95")]
+    assert len(labels) == len(set(labels))  # only the per-axis/combined LE pair shares a name
+    with pytest.raises(KeyError, match="rmse_3sig"):
+        accuracy.stat_label("rmse_3sig")
+
+
+def test_format_stat():
+    assert accuracy.format_stat("rmse_robust", 0.1523) == "robust RMSE 0.15 m"
+    assert accuracy.format_stat("median", 0.098) == "median +0.10 m"
+    assert accuracy.format_stat("median_e", -0.0031, decimals=3) == "median dE -0.003 m"
+    assert accuracy.format_stat("n_used", 88) == "n used 88"
+    assert accuracy.format_stat("ce90_about_median", 1.5, unit="px", decimals=1) == (
+        "CE90 about the median 1.5 px")
+    assert accuracy.format_stat("rmse", float("nan")) == "RMSE n/a"
+    assert accuracy.format_stat("rmse", 0.2, label=False) == "0.20 m"
+    with pytest.raises(KeyError):
+        accuracy.format_stat("ce_form", "nssda")

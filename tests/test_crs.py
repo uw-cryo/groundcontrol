@@ -212,6 +212,23 @@ def test_require_operation_no_match_names_the_missing_grid(monkeypatch):
         msg = str(ei.value)
         assert "1 matching operation(s) are unavailable" in msg, req
         assert "local_model.tif" in msg and "unrelated.tif" not in msg and "ok.tif" not in msg
+        # the blocked operation is named in full, beside its own missing grid
+        assert f"{_A.description} (missing grids: ['local_model.tif'])" in msg, req
+        assert "Something else" not in msg
+    # several blocked operations: each is named with its own grid, capped at five
+    many = [_FakeOp(f"Frame Q{i} to Frame B (1) + Frame B to Local (7)",
+                    [_FakeGrid(f"model_{i}.tif")]) for i in range(7)]
+    _fake_tg(monkeypatch, [_B, _C], unavailable=many, best_available=False)
+    with pytest.raises(RequiredOperationError) as ei:
+        get_transformer("EPSG:4326", "EPSG:32612", require_operation="Frame B to Local (7)")
+    msg = str(ei.value)
+    assert "7 matching operation(s) are unavailable" in msg
+    for i in range(5):
+        assert (f"Frame Q{i} to Frame B (1) + Frame B to Local (7) "
+                f"(missing grids: ['model_{i}.tif'])") in msg
+    assert "Frame Q5" not in msg and "and 2 more" in msg
+    assert len(ei.value.diagnostics["unavailable_operations"]) == 7
+    _fake_tg(monkeypatch, [_B, _C], unavailable=[blocked, other], best_available=False)
     # an unavailable operation carrying only one of two names is not reported as the match
     with pytest.raises(RequiredOperationError) as ei:
         get_transformer("EPSG:4326", "EPSG:32612",

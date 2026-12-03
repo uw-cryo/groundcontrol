@@ -357,8 +357,13 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
             else:
                 why = f"none of the {len(tg.transformers)} available candidates match"
                 if blocked:
-                    why += (f"; {len(blocked)} matching operation(s) are unavailable (missing "
-                            f"grids: {sorted({g for u in blocked for g in u['grids']})})")
+                    named = [f"{u['name']} (missing grids: {sorted(u['grids'])})"
+                             for u in blocked[:5]]
+                    rest = len(blocked) - len(named)
+                    why += (f"; {len(blocked)} matching operation(s) are unavailable: "
+                            + " || ".join(named)
+                            + (f" || ... and {rest} more (all in "
+                               ".diagnostics['unavailable_operations'])" if rest else ""))
             shown = [t.description for t in tg.transformers[:10]]
             more = len(tg.transformers) - len(shown)
             msg = (

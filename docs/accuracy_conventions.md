@@ -145,9 +145,10 @@ the block they are in (table below) and do not change with `nmad_mult`.
 
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
   the mean by the median and the standard deviation by NMAD. For a large sample of normally
-  distributed errors, biased or not, it estimates the ungated RMSE (the gated `rmse` is up to
-  about 1.3 % lower for normal errors, and less with a bias, because the gate truncates the
-  tails). When NMAD is 0, which
+  distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal errors
+  the gated `rmse` is about 1.3 % lower at zero mean, and less with a bias, because the gate
+  truncates the tails; in a small sample the difference is larger (about 3 % on average at 31
+  points). When NMAD is 0, which
   happens when more than half the residuals are identical (quantized heights), it reduces to
   |median| and understates the error; check `nmad` before reporting it. **This is our
   definition.** We found no published source that
@@ -177,22 +178,34 @@ Which rows each number uses, so that `n` can be stated beside it:
 | `combined` gated keys (`rmse_r`, `rmse_3d`, `ce90_empirical`, `le90_empirical`, ...) | rows passing all three per-axis gates (`combined.n_used`) |
 | `combined` robust keys (`rmse_r_robust`, `rmse_3d_robust`, `q632_r`) | rows finite in all three axes (`combined.n`) |
 | `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows finite in E and N that pass the E and N gates, each gate computed on those rows (`horizontal.n_used`) |
-| `horizontal` robust keys (`rmse_r_robust`, `q632_r`) | rows finite in E and N (`horizontal.n`) |
+| `horizontal` robust keys (`rmse_r_robust`, `q632_r`, `median_e`, `median_n`) | rows finite in E and N (`horizontal.n`) |
+| `combined` medians (`median_e`, `median_n`, `median_u`) | rows finite in all three axes (`combined.n`) |
+| `ce90_about_median`, `le90_about_median` | the gated rows of their block (`n_used`), about medians taken over all finite rows of that block (`n`) |
 
 For a horizontal-only accuracy statement, report the `horizontal` block: a vertical outlier or a
 missing height does not remove a point from it. Use `combined` when horizontal and vertical
 numbers must describe one set of points. `ce90_empirical` and `le90_empirical` are percentiles
 of the error about zero (product minus reference), so they include any bias. This is the
-conventional meaning of CE90 and LE90: ASPRS Ed. 2 Appendix B relates CE90 (the Circular Map
-Accuracy Standard) to RMSE_H and LE90 to RMSE_V, and RMSE is taken about the reference.
+conventional meaning of CE90 and LE90. ASPRS Ed. 2 Appendix B.6, which converts to the legacy
+National Map Accuracy Standards, equates CE90 with the Circular Map Accuracy Standard and LE90
+with the Vertical Map Accuracy Standard and derives both from RMSE, and RMSE is computed against
+an independent source of higher accuracy. (The conversion factors used here are those of
+`error_report_3d`: 1.5175 × RMSE_r for equal axes and 1.6449 × RMSE_V. Edition 2 Version 1.0
+prints the per-axis factor 2.1460 beside "RMSE_H" in its Example 3.) The same standard asks
+that biases be removed from a data set before the accuracy assessment and that a mean error
+over 25 % of the target RMSE be reported, so a large median offset is itself a finding to
+report, not a reason to quote only the bias-removed values.
 
 `ce90_about_median` and `le90_about_median` are the same percentiles after bias removal: the
 radial distance from the median vector (median dE, median dN), and |dU − median dU|, over the
 gated rows of the block, with the medians taken over all finite rows of the block. Call them
 "CE90 about the median" and "LE90 about the median", or "after bias removal". They describe
-precision, the spread that would remain if the median offset were corrected, and they are never
-reported as CE90 or LE90 without that qualifier. Report the bias they remove beside them
-(`median` per axis).
+precision, the spread that would remain if the median offset were corrected (ASPRS Ed. 2
+Section 5: precision, "unlike RMSE, ... does not show the systematic error, or bias"), and they
+are never reported as CE90 or LE90 without that qualifier. Report the medians they remove
+beside them: `median_e`, `median_n` and `median_u` of the same block for the horizontal and
+combined blocks, and `median` for a per-axis report. A block's medians differ from the
+per-axis `median` when the axes are missing in different rows.
 `resid_stats` is the older ungated helper and returns the population standard deviation
 (ddof=0); `error_report` returns the sample value (ddof=1).
 

@@ -462,7 +462,8 @@ def test_error_report_3d_horizontal_block_ignores_u():
     rep = accuracy.error_report_3d(e, n, u)
     c, h = rep["combined"], rep["horizontal"]
     assert set(h) == {"n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
-                      "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median"}
+                      "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median",
+                      "median_e", "median_n"}
     assert h["n"] == N and c["n"] == N - 100
     assert h["n_used"] - c["n_used"] > 350  # the joint gate drops the U-outlier rows
     # same rows as the standalone ce90 (E/N-only gate)
@@ -576,3 +577,48 @@ def test_about_median_keys_empty():
     assert np.isnan(rep["combined"]["le90_about_median"])
     assert np.isnan(rep["e"]["le90_about_median"])
     assert rep["n"]["le90_about_median"] == 0.0
+
+
+def test_about_median_keys_use_the_block_rows_and_expose_their_medians():
+    """Axes missing in different rows: each block removes the medians of ITS rows,
+    reports them, and takes the percentile over ITS gated rows."""
+    rng = np.random.default_rng(0)
+    N = 400
+    e, n, u = rng.normal(0, 1, N), rng.normal(0, 1, N), rng.normal(0, 1, N)
+    e[:120] += 3.0
+    u[:120] = np.nan          # combined loses the shifted rows, horizontal keeps them
+    n[380:] = np.nan          # horizontal loses these, the E report keeps them
+    e[200], u[201] = 40.0, 40.0   # one E outlier, one U outlier (both gated)
+    rep = accuracy.error_report_3d(e, n, u)
+    c, h = rep["combined"], rep["horizontal"]
+
+    fc = np.isfinite(e) & np.isfinite(n) & np.isfinite(u)
+    fh = np.isfinite(e) & np.isfinite(n)
+    assert (c["median_e"], c["median_n"], c["median_u"]) == tuple(
+        float(np.median(v[fc])) for v in (e, n, u))
+    assert (h["median_e"], h["median_n"]) == (float(np.median(e[fh])), float(np.median(n[fh])))
+    # three different E medians: per-axis, horizontal block, combined block
+    assert len({round(rep["e"]["median"], 6), round(h["median_e"], 6),
+                round(c["median_e"], 6)}) == 3
+    assert h["median_e"] - c["median_e"] > 0.3
+
+    # combined: joint three-axis gate (each axis on its own finite values), block medians
+    kc = accuracy.robust_mask(e) & accuracy.robust_mask(n) & accuracy.robust_mask(u)
+    assert not kc[200] and not kc[201] and c["n_used"] == int(kc.sum())
+    assert c["ce90_about_median"] == pytest.approx(np.percentile(
+        np.hypot(e[kc] - c["median_e"], n[kc] - c["median_n"]), 90), rel=1e-12)
+    assert c["le90_about_median"] == pytest.approx(
+        np.percentile(np.abs(u[kc] - c["median_u"]), 90), rel=1e-12)
+    # horizontal: gate on rows finite in E and N, block medians; the U outlier row stays
+    eh, nh = e[fh], n[fh]
+    kh = accuracy.robust_mask(eh) & accuracy.robust_mask(nh)
+    assert h["n_used"] == int(kh.sum()) and h["n_used"] > c["n_used"] + 100
+    assert h["ce90_about_median"] == pytest.approx(np.percentile(
+        np.hypot(eh[kh] - h["median_e"], nh[kh] - h["median_n"]), 90), rel=1e-12)
+    # the wrong choices give different numbers here (ungated rows; per-axis medians)
+    assert c["le90_about_median"] != pytest.approx(
+        np.percentile(np.abs(u[fc] - c["median_u"]), 90), rel=1e-6)
+    assert c["ce90_about_median"] != pytest.approx(np.percentile(
+        np.hypot(e[kc] - rep["e"]["median"], n[kc] - rep["n"]["median"]), 90), rel=1e-3)
+    assert h["ce90_about_median"] != pytest.approx(np.percentile(
+        np.hypot(eh[kh] - rep["e"]["median"], nh[kh] - rep["n"]["median"]), 90), rel=1e-6)

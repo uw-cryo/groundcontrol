@@ -2570,7 +2570,7 @@ def _nmad(x):
 
 def _ngs_gate(v, mult):
     """NMAD outlier gate for the NGS histogram panel. Skipped when NMAD == 0
-    (>=50% identical, quantized residuals) — a floor would keep only the
+    (more than half identical, quantized residuals) — a floor would keep only the
     majority value and annotate fake-perfect stats; mirrors
     accuracy.error_report."""
     from .accuracy import robust_mask  # the one gate; no second implementation

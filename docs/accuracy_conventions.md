@@ -145,15 +145,15 @@ the block they are in (table below) and do not change with `nmad_mult`.
 
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
   the mean by the median and the standard deviation by NMAD. For a large sample of normally
-  distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal errors
-  the gated `rmse` is about 1.3 % lower at zero mean, and less with a bias, because the gate
-  truncates the tails; in a small sample the difference is larger (about 3 % on average at 31
-  points). When NMAD is 0, which
-  happens when more than half the residuals are identical (quantized heights), it reduces to
-  |median| and understates the error; check `nmad` before reporting it. **This is our
-  definition.** We found no published source that
-  combines the median and NMAD into one number: Höhle and Höhle (2009) report them separately,
-  and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Call it
+  distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal
+  errors the gated `rmse` is about 1.3 % lower at zero mean, and less with a bias, because the
+  gate truncates the tails; in a small sample the difference is larger (a mean of about 3 % at
+  31 points). When NMAD is 0, which happens when more than half the residuals are identical
+  (quantized heights), it reduces to |median| and understates the error. Check the NMAD of the
+  same rows before reporting it: `nmad` for a per-axis report, and `nmad_e`, `nmad_n` and
+  `nmad_u` of the same block for the horizontal and combined blocks. **This is our
+  definition.** We found no published source that combines the median and NMAD into one
+  number: Höhle and Höhle (2009) report them separately, and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Call it
   "robust RMSE" (robust RMSE_r, robust RMSE_3D), give the formula at first use in every
   document, table or figure, and never write plain RMSE for it: ASPRS-style accuracy statements
   use RMSE itself.
@@ -178,8 +178,8 @@ Which rows each number uses, so that `n` can be stated beside it:
 | `combined` gated keys (`rmse_r`, `rmse_3d`, `ce90_empirical`, `le90_empirical`, ...) | rows passing all three per-axis gates (`combined.n_used`) |
 | `combined` robust keys (`rmse_r_robust`, `rmse_3d_robust`, `q632_r`) | rows finite in all three axes (`combined.n`) |
 | `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows finite in E and N that pass the E and N gates, each gate computed on those rows (`horizontal.n_used`) |
-| `horizontal` robust keys (`rmse_r_robust`, `q632_r`, `median_e`, `median_n`) | rows finite in E and N (`horizontal.n`) |
-| `combined` medians (`median_e`, `median_n`, `median_u`) | rows finite in all three axes (`combined.n`) |
+| `horizontal` robust keys (`rmse_r_robust`, `q632_r`, `median_e`, `median_n`, `nmad_e`, `nmad_n`) | rows finite in E and N (`horizontal.n`) |
+| `combined` medians and NMADs (`median_e`, `median_n`, `median_u`, `nmad_e`, `nmad_n`, `nmad_u`) | rows finite in all three axes (`combined.n`) |
 | `ce90_about_median`, `le90_about_median` | the gated rows of their block (`n_used`), about medians taken over all finite rows of that block (`n`) |
 
 For a horizontal-only accuracy statement, report the `horizontal` block: a vertical outlier or a
@@ -192,8 +192,9 @@ with the Vertical Map Accuracy Standard and derives both from RMSE, and RMSE is 
 an independent source of higher accuracy. (The conversion factors used here are those of
 `error_report_3d`: 1.5175 × RMSE_r for equal axes and 1.6449 × RMSE_V. Edition 2 Version 1.0
 prints the per-axis factor 2.1460 beside "RMSE_H" in its Example 3.) The same standard asks
-that biases be removed from a data set before the accuracy assessment and that a mean error
-over 25 % of the target RMSE be reported, so a large median offset is itself a finding to
+that biases be removed from a data set before the accuracy assessment. Its Section 7.2 asks
+that a mean error over 25 % of the target RMSE be investigated and reported in the metadata.
+So a large median offset is itself a finding to
 report, not a reason to quote only the bias-removed values.
 
 `ce90_about_median` and `le90_about_median` are the same percentiles after bias removal: the

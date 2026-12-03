@@ -190,11 +190,12 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
       normally distributed errors it estimates the UNGATED RMSE
       (``nmad_mult=np.inf``); for a large sample of normal errors the gated
       ``rmse`` beside it is about 1.3 % lower at zero mean (less with a bias)
-      because the gate truncates the tails, and more than that in small samples. It is this package's definition, not a published
-      one: call it "robust RMSE" with the formula at first use, never plain
-      "RMSE". When NMAD is 0 (more than half the values identical, routine for
-      quantized residuals) it reduces to abs(median) and understates the
-      error: check ``nmad`` before reporting it.
+      because the gate truncates the tails, and more than that in small
+      samples. It is this package's definition, not a published one: call it
+      "robust RMSE" with the formula at first use, never plain "RMSE". When
+      NMAD is 0 (more than half the values identical, routine for quantized
+      residuals) it reduces to abs(median) and understates the error: check
+      ``nmad`` before reporting it.
     - ``q683_abs``, ``q95_abs``: the 68.3 % and 95 % quantiles of the absolute
       error, the robust accuracy measures of Hohle and Hohle (2009, ISPRS J.
       Photogramm. Remote Sens. 64, Table 2). ``q683_abs`` estimates the
@@ -290,8 +291,11 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
     - ``rmse_r_robust`` = sqrt(R_e^2 + R_n^2) and ``rmse_3d_robust`` (adds
       R_u^2), where each axis term R = sqrt(median^2 + NMAD^2) is recomputed on
       this block's rows (so it can differ from the per-axis ``rmse_robust``
-      when the axes are missing in different rows), and ``q632_r``, the 63.2 % quantile of the
-      radial error hypot(de, dn). These three use the ``n`` rows finite in all
+      when the axes are missing in different rows), and ``q632_r``, the
+      63.2 % quantile of the radial error hypot(de, dn). ``nmad_e``,
+      ``nmad_n``, ``nmad_u`` are the NMAD values inside those terms: when one
+      is 0 its term reduces to abs(median), so check them (not the per-axis
+      ``nmad``) before reporting the block's robust RMSE. These use the ``n`` rows finite in all
       three axes, WITHOUT the gate (robust statistics need none), so they do
       not change with ``nmad_mult``. 63.2 % = 1 - exp(-1) is the fraction of a
       zero-mean circular normal error inside RMSE_r, so ``q632_r`` is the
@@ -312,11 +316,12 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
     outlier or a missing U does not remove a row. The gates are computed on
     the rows finite in both E and N, which is the row selection of the
     standalone :func:`ce90` (the per-axis reports gate on each axis's own
-    finite values, so they can differ when E and N are missing in different rows). Keys: ``n``, ``n_used``, ``n_outliers``, ``bias_2d``,
-    ``rmse_r``, ``ce90_empirical``, ``ce95_empirical``, ``ce90_about_median``
-    (gated rows; medians from all ``n`` rows), and ``rmse_r_robust``,
-    ``q632_r``, ``median_e``, ``median_n`` (all ``n`` rows). ``combined`` is unchanged
-    and stays the block to use when horizontal and vertical numbers must
+    finite values, so they can differ when E and N are missing in different
+    rows). Keys: ``n``, ``n_used``, ``n_outliers``, ``bias_2d``, ``rmse_r``,
+    ``ce90_empirical``, ``ce95_empirical``, ``ce90_about_median`` (gated rows;
+    medians from all ``n`` rows), and ``rmse_r_robust``, ``q632_r``,
+    ``median_e``, ``median_n``, ``nmad_e``, ``nmad_n`` (all ``n`` rows).
+    ``combined`` is unchanged and stays the block to use when horizontal and vertical numbers must
     describe one point set.
 
     ``nmad_mult=np.inf`` disables every gate: per-axis and combined statistics
@@ -355,11 +360,14 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
         rmse_r_robust=nan, rmse_3d_robust=nan, q632_r=nan,
         ce90_about_median=nan, le90_about_median=nan,
         median_e=nan, median_n=nan, median_u=nan,
+        nmad_e=nan, nmad_n=nan, nmad_u=nan,
     )
     if fin.any():
         # robust set: every row finite in all three axes, no gate
-        rr = [float(np.hypot(*med_nmad(v[fin]))) for v in (de, dn, du)]
+        mm = [med_nmad(v[fin]) for v in (de, dn, du)]
+        rr = [float(np.hypot(*m)) for m in mm]
         combined.update(
+            nmad_e=mm[0][1], nmad_n=mm[1][1], nmad_u=mm[2][1],
             rmse_r_robust=float(np.hypot(rr[0], rr[1])),
             rmse_3d_robust=float(np.sqrt(rr[0] ** 2 + rr[1] ** 2 + rr[2] ** 2)),
             q632_r=float(np.percentile(np.hypot(de[fin], dn[fin]), Q632)),
@@ -422,11 +430,12 @@ def _horizontal_report(de, dn, nmad_mult: float) -> dict:
         n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, rmse_r=nan, ce90_empirical=nan, ce95_empirical=nan,
         rmse_r_robust=nan, q632_r=nan, ce90_about_median=nan,
-        median_e=nan, median_n=nan,
+        median_e=nan, median_n=nan, nmad_e=nan, nmad_n=nan,
     )
     if fin.any():
-        rr = [float(np.hypot(*med_nmad(v[fin]))) for v in (de, dn)]
-        out.update(rmse_r_robust=float(np.hypot(rr[0], rr[1])),
+        mm = [med_nmad(v) for v in (ef, nf)]
+        rr = [float(np.hypot(*m)) for m in mm]
+        out.update(nmad_e=mm[0][1], nmad_n=mm[1][1], rmse_r_robust=float(np.hypot(rr[0], rr[1])),
                    q632_r=float(np.percentile(np.hypot(de[fin], dn[fin]), Q632)),
                    median_e=float(np.median(ef)), median_n=float(np.median(nf)))
     if e.size:
@@ -440,3 +449,4 @@ def _horizontal_report(de, dn, nmad_mult: float) -> dict:
                 np.hypot(e - out["median_e"], n - out["median_n"]), 90)),
         )
     return out
+

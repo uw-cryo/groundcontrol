@@ -463,7 +463,7 @@ def test_error_report_3d_horizontal_block_ignores_u():
     c, h = rep["combined"], rep["horizontal"]
     assert set(h) == {"n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
                       "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median",
-                      "median_e", "median_n"}
+                      "median_e", "median_n", "nmad_e", "nmad_n"}
     assert h["n"] == N and c["n"] == N - 100
     assert h["n_used"] - c["n_used"] > 350  # the joint gate drops the U-outlier rows
     # same rows as the standalone ce90 (E/N-only gate)
@@ -588,6 +588,7 @@ def test_about_median_keys_use_the_block_rows_and_expose_their_medians():
     e[:120] += 3.0
     u[:120] = np.nan          # combined loses the shifted rows, horizontal keeps them
     n[380:] = np.nan          # horizontal loses these, the E report keeps them
+    u[380:] += 5.0            # ... and so does the U report: its median is not the block's
     e[200], u[201] = 40.0, 40.0   # one E outlier, one U outlier (both gated)
     rep = accuracy.error_report_3d(e, n, u)
     c, h = rep["combined"], rep["horizontal"]
@@ -601,6 +602,16 @@ def test_about_median_keys_use_the_block_rows_and_expose_their_medians():
     assert len({round(rep["e"]["median"], 6), round(h["median_e"], 6),
                 round(c["median_e"], 6)}) == 3
     assert h["median_e"] - c["median_e"] > 0.3
+    assert abs(rep["u"]["median"] - c["median_u"]) > 0.05
+    # the NMADs inside the block's robust RMSE terms are the block rows' NMADs
+    assert (c["nmad_e"], c["nmad_n"], c["nmad_u"]) == tuple(
+        accuracy.med_nmad(v[fc])[1] for v in (e, n, u))
+    assert (h["nmad_e"], h["nmad_n"]) == (accuracy.med_nmad(e[fh])[1],
+                                          accuracy.med_nmad(n[fh])[1])
+    assert c["rmse_3d_robust"] == pytest.approx(np.sqrt(sum(
+        c[f"median_{k}"] ** 2 + c[f"nmad_{k}"] ** 2 for k in "enu")), rel=1e-12)
+    assert h["rmse_r_robust"] == pytest.approx(np.sqrt(sum(
+        h[f"median_{k}"] ** 2 + h[f"nmad_{k}"] ** 2 for k in "en")), rel=1e-12)
 
     # combined: joint three-axis gate (each axis on its own finite values), block medians
     kc = accuracy.robust_mask(e) & accuracy.robust_mask(n) & accuracy.robust_mask(u)
@@ -618,7 +629,42 @@ def test_about_median_keys_use_the_block_rows_and_expose_their_medians():
     # the wrong choices give different numbers here (ungated rows; per-axis medians)
     assert c["le90_about_median"] != pytest.approx(
         np.percentile(np.abs(u[fc] - c["median_u"]), 90), rel=1e-6)
+    assert c["le90_about_median"] != pytest.approx(
+        np.percentile(np.abs(u[kc] - rep["u"]["median"]), 90), rel=1e-3)
     assert c["ce90_about_median"] != pytest.approx(np.percentile(
         np.hypot(e[kc] - rep["e"]["median"], n[kc] - rep["n"]["median"]), 90), rel=1e-3)
     assert h["ce90_about_median"] != pytest.approx(np.percentile(
         np.hypot(eh[kh] - rep["e"]["median"], nh[kh] - rep["n"]["median"]), 90), rel=1e-6)
+
+
+def test_block_nmad_exposes_a_degenerate_robust_term():
+    """More than half the block's U values identical: the block's U NMAD is 0 and
+    its robust 3-D RMSE loses the U spread, while the per-axis U NMAD is not 0."""
+    rng = np.random.default_rng(1)
+    N = 300
+    e, n, u = rng.normal(0, 1, N), rng.normal(0, 1, N), rng.normal(0, 0.1, N)
+    u[:100] = 0.25                 # quantized heights in the rows the block keeps
+    e[100:260] = np.nan            # the block keeps rows 0-99 and 260-299
+    rep = accuracy.error_report_3d(e, n, u)
+    c = rep["combined"]
+    assert c["n"] == 140 and c["nmad_u"] == 0.0 and rep["u"]["nmad"] > 0.05
+    assert c["rmse_3d_robust"] == pytest.approx(
+        np.sqrt(c["rmse_r_robust"] ** 2 + c["median_u"] ** 2), rel=1e-12)
+    # empty input: the keys exist and are NaN
+    empty = accuracy.error_report_3d(*(np.full(3, np.nan),) * 3)
+    assert all(np.isnan(empty["combined"][f"nmad_{k}"]) for k in "enu")
+    assert all(np.isnan(empty["horizontal"][f"nmad_{k}"]) for k in "en")
+
+
+@pytest.mark.parametrize("mult", [0.5, 3.0, np.inf])
+def test_horizontal_block_ce90_equals_standalone_ce90(mult):
+    """Same row selection as ce90() at any gate, with NaN and inf inputs."""
+    rng = np.random.default_rng(2)
+    e, n = rng.standard_t(3, 500), rng.standard_t(3, 500) + 0.4
+    e[:40], n[30:70] = np.nan, np.nan
+    e[100], n[101] = np.inf, -np.inf
+    u = np.full(500, np.nan)
+    h = accuracy.error_report_3d(e, n, u, nmad_mult=mult)["horizontal"]
+    assert h["n"] == 428
+    assert h["ce90_empirical"] == accuracy.ce90(e, n, nmad_mult=mult)
+

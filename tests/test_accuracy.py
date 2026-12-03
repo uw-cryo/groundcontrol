@@ -180,7 +180,7 @@ def test_error_report_3d_hand_computed_ratio_below_nssda_limit():
     # NSSDA has no closed form, so formula CE is NaN and the empirical CE stands
     de, dn, du = [1, -1, 1, -1], [2, -2, 2, -2], [3, -3, 3, -3]
     rep = accuracy.error_report_3d(de, dn, du)
-    assert set(rep) == {"e", "n", "u", "combined"}
+    assert set(rep) == {"e", "n", "u", "combined", "horizontal"}
     assert rep["e"]["rmse"] == 1.0 and rep["n"]["rmse"] == 2.0 and rep["u"]["rmse"] == 3.0
     c = rep["combined"]
     assert c["n"] == 4 and c["n_used"] == 4 and c["n_outliers"] == 0
@@ -385,3 +385,101 @@ def test_nmad_mult_inf_disables_gate_everywhere():
     c = accuracy.error_report_3d(v, v, v, nmad_mult=np.inf)["combined"]
     assert c["n_used"] == 5 and c["n_outliers"] == 0
     assert c["rmse_r"] == pytest.approx(np.hypot(raw["rmse"], raw["rmse"]))
+
+
+# ---------------------------------------------------------------------------
+# robust single-number measures: sqrt(median^2 + NMAD^2) and |error| quantiles
+# ---------------------------------------------------------------------------
+
+def test_error_report_robust_keys_hand_computed():
+    v = np.array([-1.0, 0.0, 1.0, 2.0, 3.0])  # median 1, MAD 1 -> NMAD 1.4826
+    r = accuracy.error_report(v)
+    assert r["rmse_robust"] == pytest.approx(np.sqrt(1.0 + 1.4826 ** 2), rel=1e-12)
+    assert r["q683_abs"] == pytest.approx(np.percentile([1.0, 0.0, 1.0, 2.0, 3.0], 68.3))
+    assert r["q95_abs"] == pytest.approx(np.percentile(np.abs(v), 95))
+
+
+def test_error_report_robust_keys_equal_rmse_for_normal_errors():
+    """Biased normal: sqrt(median^2 + NMAD^2) recovers RMSE = sqrt(mu^2 + sigma^2);
+    the 68.3 % |error| quantile does so only without bias."""
+    rng = np.random.default_rng(7)
+    z = rng.normal(0.0, 2.0, 400_000)
+    r0 = accuracy.error_report(z, nmad_mult=np.inf)
+    assert r0["rmse_robust"] == pytest.approx(r0["rmse"], rel=0.01)
+    assert r0["q683_abs"] == pytest.approx(r0["rmse"], rel=0.01)
+    rb = accuracy.error_report(z + 3.0, nmad_mult=np.inf)
+    assert rb["rmse"] == pytest.approx(np.sqrt(13.0), rel=0.01)
+    assert rb["rmse_robust"] == pytest.approx(rb["rmse"], rel=0.01)
+    assert abs(rb["q683_abs"] - rb["rmse"]) > 0.05 * rb["rmse"]
+
+
+def test_error_report_robust_keys_ignore_gate_and_outliers():
+    rng = np.random.default_rng(3)
+    z = rng.normal(0.5, 1.0, 20_000)
+    dirty = np.concatenate([z, np.full(1000, 500.0), [np.nan]])
+    clean, a, b = (accuracy.error_report(x, nmad_mult=m)
+                   for x, m in ((z, 3.0), (dirty, 3.0), (dirty, np.inf)))
+    for k in ("rmse_robust", "q683_abs", "q95_abs", "median", "nmad"):
+        assert a[k] == b[k]  # the gate does not touch the robust set
+    assert b["rmse"] > 100 and a["rmse_robust"] == pytest.approx(clean["rmse_robust"], rel=0.08)
+
+
+def test_error_report_robust_keys_empty_and_all_rejected():
+    r = accuracy.error_report([np.nan, np.inf])
+    assert r["n"] == 0 and all(np.isnan(r[k]) for k in ("rmse_robust", "q683_abs", "q95_abs"))
+    # a gate that rejects every value: no parametric set, the robust set still describes the input
+    r = accuracy.error_report([1.0, 2.0, 4.0, 5.0], nmad_mult=1e-6)
+    assert r["n_used"] == 0 and np.isnan(r["rmse"])
+    assert r["rmse_robust"] == pytest.approx(np.hypot(3.0, 1.4826 * 1.5))
+    assert r["q95_abs"] == pytest.approx(np.percentile([1.0, 2.0, 4.0, 5.0], 95))
+
+
+def test_error_report_3d_robust_combined_and_q632():
+    rng = np.random.default_rng(11)
+    N = 300_000
+    e, n, u = rng.normal(0, 1.5, N), rng.normal(0, 1.5, N), rng.normal(0, 0.7, N)
+    rep = accuracy.error_report_3d(e, n, u, nmad_mult=np.inf)
+    c = rep["combined"]
+    assert c["rmse_r_robust"] == pytest.approx(
+        np.hypot(rep["e"]["rmse_robust"], rep["n"]["rmse_robust"]), rel=1e-12)
+    assert c["rmse_3d_robust"] == pytest.approx(
+        np.sqrt(c["rmse_r_robust"] ** 2 + rep["u"]["rmse_robust"] ** 2), rel=1e-12)
+    # zero-mean circular normal: all three agree with RMSE_r; the 68.3 % radial quantile does not
+    assert c["rmse_r_robust"] == pytest.approx(c["rmse_r"], rel=0.01)
+    assert c["q632_r"] == pytest.approx(c["rmse_r"], rel=0.01)
+    assert np.percentile(np.hypot(e, n), 68.3) > 1.04 * c["rmse_r"]
+    # gate-independent
+    g = accuracy.error_report_3d(e, n, u)["combined"]
+    assert all(g[k] == c[k] for k in ("rmse_r_robust", "rmse_3d_robust", "q632_r"))
+
+
+def test_error_report_3d_horizontal_block_ignores_u():
+    rng = np.random.default_rng(5)
+    N = 5000
+    e, n, u = rng.normal(0.2, 1.0, N), rng.normal(-0.1, 1.0, N), rng.normal(0, 0.3, N)
+    u[:400] = 50.0       # U outliers
+    u[400:500] = np.nan  # missing U
+    rep = accuracy.error_report_3d(e, n, u)
+    c, h = rep["combined"], rep["horizontal"]
+    assert set(h) == {"n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
+                      "ce95_empirical", "rmse_r_robust", "q632_r"}
+    assert h["n"] == N and c["n"] == N - 100
+    assert h["n_used"] - c["n_used"] > 350  # the joint gate drops the U-outlier rows
+    # same rows as the standalone ce90 (E/N-only gate)
+    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n), rel=1e-12)
+    keep = accuracy.robust_mask(e) & accuracy.robust_mask(n)
+    assert h["n_used"] == int(keep.sum())
+    assert h["rmse_r"] == pytest.approx(
+        np.hypot(np.sqrt((e[keep] ** 2).mean()), np.sqrt((n[keep] ** 2).mean())), rel=1e-12)
+    assert h["rmse_r_robust"] == pytest.approx(
+        np.hypot(accuracy.error_report(e)["rmse_robust"],
+                 accuracy.error_report(n)["rmse_robust"]), rel=1e-12)
+    # with complete, U-clean input the two blocks agree
+    rep2 = accuracy.error_report_3d(e, n, np.zeros(N))
+    for k in rep2["horizontal"]:
+        assert rep2["horizontal"][k] == pytest.approx(rep2["combined"][k], rel=1e-12), k
+
+
+def test_error_report_3d_horizontal_block_empty():
+    h = accuracy.error_report_3d([np.nan], [1.0], [1.0])["horizontal"]
+    assert h["n"] == 0 and h["n_used"] == 0 and np.isnan(h["rmse_r_robust"])

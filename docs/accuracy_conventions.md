@@ -132,5 +132,50 @@ the cal/val communities see the numbers they expect:
    checkpoints per assessment class (max 120) and QL1 ≤10 cm RMSEz — small-n segments on our
    figures (n<30) are below the spec's minimum and should be read as indicative.
 
+### Robust single-number measures (added 2026-12-03)
+
+RMSE is the accuracy measure of ASPRS Positional Accuracy Standards Edition 2, and it stays the
+headline number of the parametric track. RMSE is also sensitive to a few large errors, so the
+standard asks that discrepancies over three times the target RMSE be investigated as blunders,
+and our parametric track applies a 3·NMAD gate first. `accuracy.error_report` and
+`accuracy.error_report_3d` also return three values that need no gate. They are computed on all
+finite residuals and do not change with `nmad_mult`.
+
+- `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
+  the mean by the median and the standard deviation by NMAD. For normally distributed errors,
+  biased or not, it equals RMSE. **This is our definition.** We found no published source that
+  combines the median and NMAD into one number: Höhle and Höhle (2009) report them separately,
+  and ASPRS Ed. 2 lists robust statistics as outside its scope. Label the value by its formula
+  in every table and figure, and never call it RMSE in an ASPRS-style accuracy statement.
+  `error_report_3d` combines the axes as RMSE does: `rmse_r_robust` = sqrt(E² + N² terms) and
+  `rmse_3d_robust` adds the U term.
+- `q683_abs` and `q95_abs`: the 68.3 % and 95 % quantiles of the absolute error. These are the
+  published robust accuracy measures (Höhle and Höhle 2009, ISPRS Journal of Photogrammetry and
+  Remote Sensing 64, 398–406, Table 2, with the median and NMAD). `q683_abs` equals RMSE for
+  normal errors with zero mean; with a bias it does not.
+- `q632_r`: the 63.2 % quantile of the radial error hypot(dE, dN). A zero-mean circular normal
+  error has the fraction 1 − exp(−1) = 63.2 % of its points inside RMSE_r, so this quantile, and
+  not the 68.3 % one, is the radial counterpart of `q683_abs`. This choice of percentile is
+  also ours.
+
+Which rows each number uses, so that `n` can be stated beside it:
+
+| statistic | rows |
+|---|---|
+| per-axis `median`, `nmad`, `rmse_robust`, `q683_abs`, `q95_abs` | all finite values of that axis (`n`) |
+| per-axis `mean`, `std`, `rmse`, `le90`, `le95` | values passing that axis's gate (`n_used`) |
+| `combined` gated keys (`rmse_r`, `rmse_3d`, `ce90_empirical`, `le90_empirical`, ...) | rows passing all three per-axis gates (`combined.n_used`) |
+| `combined` robust keys (`rmse_r_robust`, `rmse_3d_robust`, `q632_r`) | rows finite in all three axes (`combined.n`) |
+| `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows passing the E and N gates (`horizontal.n_used`) |
+| `horizontal` robust keys (`rmse_r_robust`, `q632_r`) | rows finite in E and N (`horizontal.n`) |
+
+For a horizontal-only accuracy statement, report the `horizontal` block: a vertical outlier or a
+missing height does not remove a point from it. Use `combined` when horizontal and vertical
+numbers must describe one set of points. `ce90_empirical` and `le90_empirical` are percentiles
+of the error about zero (product minus reference), not about the sample median; a circular
+error about the median is a spread measure and should be named as such.
+`resid_stats` is the older ungated helper and returns the population standard deviation
+(ddof=0); `error_report` returns the sample value (ddof=1).
+
 TODO next round: `epoch_acc_m` from the stage-2 propagate_epoch tiers (MIDAS σ·Δt / field
 quality / PMM bound), kept separate from the fail-loud `epoch_residual_m` (unmodeled motion).

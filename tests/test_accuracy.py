@@ -483,3 +483,46 @@ def test_error_report_3d_horizontal_block_ignores_u():
 def test_error_report_3d_horizontal_block_empty():
     h = accuracy.error_report_3d([np.nan], [1.0], [1.0])["horizontal"]
     assert h["n"] == 0 and h["n_used"] == 0 and np.isnan(h["rmse_r_robust"])
+
+
+def test_error_report_3d_horizontal_block_rows_match_ce90_with_mismatched_nan():
+    """Rows with E but no N are not part of the horizontal statement and must not
+    set the E gate (they did in the first version: n_used 0, NaN statistics)."""
+    e = np.r_[[0, .1, -.1, .2, -.2, .05], 10 + np.linspace(-.5, .5, 10)]
+    n = np.r_[[0, .1, -.1, .2, -.2, .05], np.full(10, np.nan)]
+    rep = accuracy.error_report_3d(e, n, np.zeros_like(e))
+    h = rep["horizontal"]
+    assert h["n"] == 6 and h["n_used"] == 6
+    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n), rel=1e-12)
+    assert h["rmse_r"] == pytest.approx(np.sqrt(2 * (e[:6] ** 2).mean()))
+    assert rep["e"]["n"] == 16  # the per-axis report still describes every finite E
+
+
+def test_error_report_3d_horizontal_block_without_any_u():
+    rng = np.random.default_rng(2)
+    e, n = rng.normal(0, 1, 50), rng.normal(0, 1, 50)
+    rep = accuracy.error_report_3d(e, n, np.full(50, np.nan))
+    assert rep["combined"]["n"] == 0 and np.isnan(rep["combined"]["rmse_r_robust"])
+    h = rep["horizontal"]
+    assert h["n"] == 50 and h["n_used"] > 40 and np.isfinite(h["rmse_r"])
+    assert h["rmse_r_robust"] == pytest.approx(
+        np.hypot(rep["e"]["rmse_robust"], rep["n"]["rmse_robust"]), rel=1e-12)
+
+
+def test_combined_robust_terms_use_the_block_rows():
+    rng = np.random.default_rng(4)
+    e, n, u = rng.normal(0, 1, 2000), rng.normal(0, 1, 2000), rng.normal(0, 1, 2000)
+    u[e > 1.5] = np.nan
+    rep = accuracy.error_report_3d(e, n, u)
+    fin = np.isfinite(u)
+    want = np.hypot(accuracy.error_report(e[fin])["rmse_robust"],
+                    accuracy.error_report(n[fin])["rmse_robust"])
+    assert rep["combined"]["rmse_r_robust"] == pytest.approx(want, rel=1e-12)
+    assert rep["horizontal"]["rmse_r_robust"] > 1.02 * rep["combined"]["rmse_r_robust"]
+
+
+def test_rmse_robust_reduces_to_abs_median_when_nmad_is_zero():
+    """Documented limit: quantized residuals with NMAD == 0."""
+    x = np.round(np.random.default_rng(0).normal(0, 0.03, 1000), 1)
+    r = accuracy.error_report(x)
+    assert r["nmad"] == 0.0 and r["rmse_robust"] == abs(r["median"]) and r["rmse"] > 0.02

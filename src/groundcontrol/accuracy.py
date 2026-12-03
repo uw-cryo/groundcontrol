@@ -186,13 +186,18 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
     (``nmad_mult`` does not change them):
 
     - ``rmse_robust`` = sqrt(median^2 + NMAD^2). RMSE^2 = mean^2 + variance,
-      so this replaces each term by its robust estimate; it equals RMSE for
-      normally distributed errors. It is this package's definition, not a
-      published one: label it by its formula, never as "RMSE".
+      so this replaces each term by its robust estimate. For a large sample of
+      normally distributed errors it estimates the UNGATED RMSE
+      (``nmad_mult=np.inf``); the gated ``rmse`` beside it is about 1 % lower
+      for normal errors because the gate truncates the tails. It is this
+      package's definition, not a published one: label it by its formula,
+      never as "RMSE". When NMAD is 0 (at least half the values identical,
+      routine for quantized residuals) it reduces to abs(median) and
+      understates the error: check ``nmad`` before reporting it.
     - ``q683_abs``, ``q95_abs``: the 68.3 % and 95 % quantiles of the absolute
       error, the robust accuracy measures of Hohle and Hohle (2009, ISPRS J.
-      Photogramm. Remote Sens. 64, Table 2). ``q683_abs`` equals RMSE for
-      zero-mean normal errors.
+      Photogramm. Remote Sens. 64, Table 2). ``q683_abs`` estimates the
+      ungated RMSE for zero-mean normal errors.
     """
     nmad_mult = _check_nmad_mult(nmad_mult)
     a = np.asarray(series, dtype="float64")
@@ -274,9 +279,10 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
     - ``le90_empirical``/``le95_empirical``: percentiles of |du|;
       ``le90_formula``/``le95_formula`` = 1.6449 / 1.9600 * RMSE_u.
 
-    - ``rmse_r_robust`` = sqrt(rmse_robust_e^2 + rmse_robust_n^2) and
-      ``rmse_3d_robust`` (adds U), with each axis term sqrt(median^2 + NMAD^2)
-      as in :func:`error_report`, and ``q632_r``, the 63.2 % quantile of the
+    - ``rmse_r_robust`` = sqrt(R_e^2 + R_n^2) and ``rmse_3d_robust`` (adds
+      R_u^2), where each axis term R = sqrt(median^2 + NMAD^2) is recomputed on
+      this block's rows (so it can differ from the per-axis ``rmse_robust``
+      when the axes are missing in different rows), and ``q632_r``, the 63.2 % quantile of the
       radial error hypot(de, dn). These three use the ``n`` rows finite in all
       three axes, WITHOUT the gate (robust statistics need none), so they do
       not change with ``nmad_mult``. 63.2 % = 1 - exp(-1) is the fraction of a
@@ -285,8 +291,10 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
 
     ``"horizontal"``: the same horizontal statistics for a horizontal-only
     statement, on rows finite in E and N and gated on E and N only, so a U
-    outlier or a missing U does not remove a row (as the standalone
-    :func:`ce90`). Keys: ``n``, ``n_used``, ``n_outliers``, ``bias_2d``,
+    outlier or a missing U does not remove a row. The gates are computed on
+    the rows finite in both E and N, which is the row selection of the
+    standalone :func:`ce90` (the per-axis reports gate on each axis's own
+    finite values, so they can differ when E and N are missing in different rows). Keys: ``n``, ``n_used``, ``n_outliers``, ``bias_2d``,
     ``rmse_r``, ``ce90_empirical``, ``ce95_empirical`` (gated rows), and
     ``rmse_r_robust``, ``q632_r`` (all ``n`` rows). ``combined`` is unchanged
     and stays the block to use when horizontal and vertical numbers must
@@ -373,11 +381,14 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
 
 def _horizontal_report(de, dn, nmad_mult: float) -> dict:
     """Horizontal block of :func:`error_report_3d`: rows finite in E and N,
-    gated on E and N only (each axis on its own finite values)."""
+    each axis gate computed on those rows (the row selection of :func:`ce90`)."""
     nan = float("nan")
     fin = np.isfinite(de) & np.isfinite(dn)
-    keep = robust_mask(de, nmad_mult) & robust_mask(dn, nmad_mult)
-    e, n = de[keep], dn[keep]
+    # gates computed on the rows finite in BOTH axes, exactly as ce90() does: a row
+    # with E but no N is not part of a horizontal statement and must not set its gate
+    ef, nf = de[fin], dn[fin]
+    keep = robust_mask(ef, nmad_mult) & robust_mask(nf, nmad_mult)
+    e, n = ef[keep], nf[keep]
     out = dict(
         n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, rmse_r=nan, ce90_empirical=nan, ce95_empirical=nan,

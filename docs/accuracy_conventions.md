@@ -137,22 +137,29 @@ the cal/val communities see the numbers they expect:
 RMSE is the accuracy measure of ASPRS Positional Accuracy Standards Edition 2, and it stays the
 headline number of the parametric track. RMSE is also sensitive to a few large errors, so the
 standard asks that discrepancies over three times the target RMSE be investigated as blunders,
-and our parametric track applies a 3·NMAD gate first. `accuracy.error_report` and
-`accuracy.error_report_3d` also return three values that need no gate. They are computed on all
-finite residuals and do not change with `nmad_mult`.
+and our parametric track applies a 3·NMAD gate first. That gate is our convention and not an
+ASPRS procedure: the standard does not accept "over 3σ" as a reason to discard a checkpoint, so
+`n_outliers` is always reported with the gated numbers. `accuracy.error_report` and
+`accuracy.error_report_3d` also return values that need no gate. They use every finite row of
+the block they are in (table below) and do not change with `nmad_mult`.
 
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
-  the mean by the median and the standard deviation by NMAD. For normally distributed errors,
-  biased or not, it equals RMSE. **This is our definition.** We found no published source that
+  the mean by the median and the standard deviation by NMAD. For a large sample of normally
+  distributed errors, biased or not, it estimates the ungated RMSE (the gated `rmse` is about
+  1 % lower for normal errors, because the gate truncates the tails). When NMAD is 0, which
+  happens when at least half the residuals are identical (quantized heights), it reduces to
+  |median| and understates the error; check `nmad` before reporting it. **This is our
+  definition.** We found no published source that
   combines the median and NMAD into one number: Höhle and Höhle (2009) report them separately,
-  and ASPRS Ed. 2 lists robust statistics as outside its scope. Label the value by its formula
+  and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Label the value by its formula
   in every table and figure, and never call it RMSE in an ASPRS-style accuracy statement.
-  `error_report_3d` combines the axes as RMSE does: `rmse_r_robust` = sqrt(E² + N² terms) and
-  `rmse_3d_robust` adds the U term.
+  `error_report_3d` combines the axes as RMSE does: `rmse_r_robust` is the root sum of squares
+  of the E and N terms and `rmse_3d_robust` adds the U term, each term recomputed on the rows
+  of its block.
 - `q683_abs` and `q95_abs`: the 68.3 % and 95 % quantiles of the absolute error. These are the
   published robust accuracy measures (Höhle and Höhle 2009, ISPRS Journal of Photogrammetry and
-  Remote Sensing 64, 398–406, Table 2, with the median and NMAD). `q683_abs` equals RMSE for
-  normal errors with zero mean; with a bias it does not.
+  Remote Sensing 64, 398–406, Table 2, with the median and NMAD). `q683_abs` estimates the
+  ungated RMSE for normal errors with zero mean; with a bias it does not.
 - `q632_r`: the 63.2 % quantile of the radial error hypot(dE, dN). A zero-mean circular normal
   error has the fraction 1 − exp(−1) = 63.2 % of its points inside RMSE_r, so this quantile, and
   not the 68.3 % one, is the radial counterpart of `q683_abs`. This choice of percentile is
@@ -166,7 +173,7 @@ Which rows each number uses, so that `n` can be stated beside it:
 | per-axis `mean`, `std`, `rmse`, `le90`, `le95` | values passing that axis's gate (`n_used`) |
 | `combined` gated keys (`rmse_r`, `rmse_3d`, `ce90_empirical`, `le90_empirical`, ...) | rows passing all three per-axis gates (`combined.n_used`) |
 | `combined` robust keys (`rmse_r_robust`, `rmse_3d_robust`, `q632_r`) | rows finite in all three axes (`combined.n`) |
-| `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows passing the E and N gates (`horizontal.n_used`) |
+| `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows finite in E and N that pass the E and N gates, each gate computed on those rows (`horizontal.n_used`) |
 | `horizontal` robust keys (`rmse_r_robust`, `q632_r`) | rows finite in E and N (`horizontal.n`) |
 
 For a horizontal-only accuracy statement, report the `horizontal` block: a vertical outlier or a

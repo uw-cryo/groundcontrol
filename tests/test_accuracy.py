@@ -462,7 +462,7 @@ def test_error_report_3d_horizontal_block_ignores_u():
     rep = accuracy.error_report_3d(e, n, u)
     c, h = rep["combined"], rep["horizontal"]
     assert set(h) == {"n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
-                      "ce95_empirical", "rmse_r_robust", "q632_r"}
+                      "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median"}
     assert h["n"] == N and c["n"] == N - 100
     assert h["n_used"] - c["n_used"] > 350  # the joint gate drops the U-outlier rows
     # same rows as the standalone ce90 (E/N-only gate)
@@ -526,3 +526,53 @@ def test_rmse_robust_reduces_to_abs_median_when_nmad_is_zero():
     x = np.round(np.random.default_rng(0).normal(0, 0.03, 1000), 1)
     r = accuracy.error_report(x)
     assert r["nmad"] == 0.0 and r["rmse_robust"] == abs(r["median"]) and r["rmse"] > 0.02
+
+
+# ---------------------------------------------------------------------------
+# CE90 / LE90 after bias removal (about the median)
+# ---------------------------------------------------------------------------
+
+def test_about_median_keys_remove_a_constant_bias():
+    rng = np.random.default_rng(21)
+    N = 20_000
+    e0, n0, u0 = rng.normal(0, 1, N), rng.normal(0, 1, N), rng.normal(0, 0.5, N)
+    base = accuracy.error_report_3d(e0, n0, u0)
+    rep = accuracy.error_report_3d(e0 + 3.0, n0 - 4.0, u0 + 2.0)
+    for blk in ("horizontal", "combined"):
+        # a constant offset moves the conventional CE90 and leaves the about-median one alone
+        assert rep[blk]["ce90_about_median"] == pytest.approx(base[blk]["ce90_about_median"],
+                                                              rel=1e-9)
+        assert rep[blk]["ce90_empirical"] > 5.0 > 2.5 > rep[blk]["ce90_about_median"]
+    assert rep["combined"]["le90_about_median"] == pytest.approx(
+        base["combined"]["le90_about_median"], rel=1e-9)
+    assert rep["u"]["le90_about_median"] == pytest.approx(base["u"]["le90_about_median"], rel=1e-9)
+    assert rep["u"]["le90"] > 2.0 > 1.0 > rep["u"]["le90_about_median"]
+    # circular normal, sigma 1: 90 % radius = sqrt(-2 ln 0.1) = 2.146 (gate trims it slightly)
+    assert base["horizontal"]["ce90_about_median"] == pytest.approx(2.146, rel=0.03)
+
+
+def test_about_median_keys_hand_computed():
+    e = np.array([0.0, 1.0, 2.0, 3.0, 10.0])
+    n = np.array([1.0, 1.0, 1.0, 1.0, 1.0])
+    u = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])
+    rep = accuracy.error_report_3d(e, n, u, nmad_mult=np.inf)
+    want_r = np.percentile(np.abs(e - 2.0), 90)  # median_e 2, median_n 1 -> |de - 2|
+    assert rep["horizontal"]["ce90_about_median"] == pytest.approx(want_r)
+    assert rep["combined"]["ce90_about_median"] == pytest.approx(want_r)
+    assert rep["combined"]["le90_about_median"] == pytest.approx(np.percentile(np.abs(u), 90))
+    assert rep["e"]["le90_about_median"] == pytest.approx(want_r)
+    # gated: the 10.0 row is rejected, the median (2.0, from all finite rows) stays
+    g = accuracy.error_report_3d(e, n, u)
+    assert g["horizontal"]["n_used"] == 4
+    assert g["horizontal"]["ce90_about_median"] == pytest.approx(
+        np.percentile(np.abs(e[:4] - 2.0), 90))
+    assert g["e"]["le90_about_median"] == pytest.approx(np.percentile(np.abs(e[:4] - 2.0), 90))
+
+
+def test_about_median_keys_empty():
+    rep = accuracy.error_report_3d([np.nan], [1.0], [1.0])
+    assert np.isnan(rep["horizontal"]["ce90_about_median"])
+    assert np.isnan(rep["combined"]["ce90_about_median"])
+    assert np.isnan(rep["combined"]["le90_about_median"])
+    assert np.isnan(rep["e"]["le90_about_median"])
+    assert rep["n"]["le90_about_median"] == 0.0

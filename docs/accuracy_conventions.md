@@ -145,14 +145,17 @@ the block they are in (table below) and do not change with `nmad_mult`.
 
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
   the mean by the median and the standard deviation by NMAD. For a large sample of normally
-  distributed errors, biased or not, it estimates the ungated RMSE (the gated `rmse` is about
-  1 % lower for normal errors, because the gate truncates the tails). When NMAD is 0, which
-  happens when at least half the residuals are identical (quantized heights), it reduces to
+  distributed errors, biased or not, it estimates the ungated RMSE (the gated `rmse` is up to
+  about 1.3 % lower for normal errors, and less with a bias, because the gate truncates the
+  tails). When NMAD is 0, which
+  happens when more than half the residuals are identical (quantized heights), it reduces to
   |median| and understates the error; check `nmad` before reporting it. **This is our
   definition.** We found no published source that
   combines the median and NMAD into one number: Höhle and Höhle (2009) report them separately,
-  and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Label the value by its formula
-  in every table and figure, and never call it RMSE in an ASPRS-style accuracy statement.
+  and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Call it
+  "robust RMSE" (robust RMSE_r, robust RMSE_3D), give the formula at first use in every
+  document, table or figure, and never write plain RMSE for it: ASPRS-style accuracy statements
+  use RMSE itself.
   `error_report_3d` combines the axes as RMSE does: `rmse_r_robust` is the root sum of squares
   of the E and N terms and `rmse_3d_robust` adds the U term, each term recomputed on the rows
   of its block.
@@ -179,8 +182,17 @@ Which rows each number uses, so that `n` can be stated beside it:
 For a horizontal-only accuracy statement, report the `horizontal` block: a vertical outlier or a
 missing height does not remove a point from it. Use `combined` when horizontal and vertical
 numbers must describe one set of points. `ce90_empirical` and `le90_empirical` are percentiles
-of the error about zero (product minus reference), not about the sample median; a circular
-error about the median is a spread measure and should be named as such.
+of the error about zero (product minus reference), so they include any bias. This is the
+conventional meaning of CE90 and LE90: ASPRS Ed. 2 Appendix B relates CE90 (the Circular Map
+Accuracy Standard) to RMSE_H and LE90 to RMSE_V, and RMSE is taken about the reference.
+
+`ce90_about_median` and `le90_about_median` are the same percentiles after bias removal: the
+radial distance from the median vector (median dE, median dN), and |dU − median dU|, over the
+gated rows of the block, with the medians taken over all finite rows of the block. Call them
+"CE90 about the median" and "LE90 about the median", or "after bias removal". They describe
+precision, the spread that would remain if the median offset were corrected, and they are never
+reported as CE90 or LE90 without that qualifier. Report the bias they remove beside them
+(`median` per axis).
 `resid_stats` is the older ungated helper and returns the population standard deviation
 (ddof=0); `error_report` returns the sample value (ddof=1).
 

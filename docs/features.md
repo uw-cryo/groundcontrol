@@ -31,11 +31,27 @@ realizations per datum through NADCON5, validated against NGS NCAT to under 1 cm
 `landing_crs=` overrides the interim frame for non-CONUS AOIs, so Nepal lands at ITRF.
 `get_transformer` refuses a WGS 84 ensemble against a realization until the realization is
 declared, because PROJ resolves that pair with a null operation of 2 m stated accuracy.
-`require_operation=` pins the selection by operation name where PROJ offers several
-non-ballpark routes (national frames with deformation models): exactly one available
-candidate must carry every named operation as a leg, or `RequiredOperationError` is raised.
-Names are those of the installed EPSG release, so a pin can raise after a PROJ update;
-the keyword is on `get_transformer` only and is not forwarded by `transform_points`.
+
+When PROJ offers multiple transformations, `get_transformer` uses the first route, since PROJ
+sorts by how much overlap there is with the area of interest, and then by stated accuracy. For
+national frames with a deformation model, PROJ can offer several routes with nearly the same
+stated accuracy that give different results: in New Zealand, the correct route has a stated
+accuracy of 0.131 m, three others have 0.14 m, and those three give positions 0.17 m from the
+correct route at a test point. A PROJ update can change which route is ranked first, and
+`get_transformer` would then use a different route without raising an error.
+
+`require_operation=` fixes the route. Give it the names of one or more operations in the route
+you want, each written in full as it appears in the route's `.description`, for example
+`"ITRF96 to NZGD2000 (7)"` or `"Inverse of ITRF2014 to ITRF2020 (1)"`.
+
+Exactly one available route must contain all of the names. If none does, or more than one does,
+`get_transformer` raises `RequiredOperationError` and lists the routes that PROJ offered.
+Operations you do not name are not checked, so look at the `.accuracy` and `.description` of
+the transformer you get back. Operation names come from the EPSG database that ships with PROJ,
+and EPSG sometimes renames operations between releases. After a PROJ update, a name may no
+longer match any route; `get_transformer` then raises `RequiredOperationError` rather than
+using another route. Only `get_transformer` takes `require_operation`; `transform_points` and
+`groundcontrol-assess` do not.
 
 **Epoch propagation.** `propagate_epoch` moves control in a dynamic frame to the target
 epoch with a velocity ladder: per-point MIDAS ENU velocities, then a plate-motion model

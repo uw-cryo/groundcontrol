@@ -148,8 +148,8 @@ the block they are in (table below) and do not change with `nmad_mult`.
   distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal
   errors the gated `rmse` is about 1.3 % below the ungated RMSE at zero mean, and less with a
   bias, because the gate truncates the tails. In a small sample the gated `rmse` is lower
-  still: at 31 points its mean is about 3 % below the ungated RMSE and about 2 % below
-  `rmse_robust`. When NMAD is 0, which happens when more than half the residuals are identical
+  still: at 31 points it is on average about 3 % below the ungated RMSE and about 2 % below
+  the `rmse_robust` of the same sample. When NMAD is 0, which happens when more than half the residuals are identical
   (quantized heights), it reduces to |median| and understates the error. Check the NMAD of the
   same rows before reporting it: `nmad` for a per-axis report, and `nmad_e`, `nmad_n` and
   `nmad_u` of the same block for the horizontal and combined blocks. **This is our
@@ -215,27 +215,35 @@ per-axis `median` when the axes are missing in different rows.
 #### RMSE with and without outlier removal
 
 The ungated RMSE, the RMSE after an outlier gate and the robust RMSE are different numbers
-whenever the errors have outliers or a bias. All of them are kept, each under its own name.
+whenever the errors have outliers. All of them are kept, each under its own name.
 `error_report`, `error_report_3d` and `ce90` take a `gate` argument:
 
 | `gate` | rows kept | use |
 |---|---|---|
 | `"none"` | every finite value (the same as `nmad_mult=np.inf`) | the RMSE of an ASPRS-style accuracy statement |
 | `"nmad_median"` (default) | \|x − median\| ≤ `nmad_mult` · NMAD | the parametric track of this package |
-| `"std_zero"` | \|x\| ≤ `nmad_mult` · std, one pass, cutoff centered on zero | a milder blunder filter used by some figures |
+| `"std_zero"` | \|x\| ≤ `nmad_mult` · std, one pass, std about the mean, cutoff centered on zero | a blunder filter used by some figures, for errors with little bias |
 
-`nmad_mult` is the multiplier of the gate that is named. Outliers and a bias both widen the
-`"std_zero"` cutoff, so it removes fewer values than the default gate. `rmse_robust` uses no
-gate and does not change with `gate`. For the vertical errors of one set of 113 surveyed
+`nmad_mult` is the multiplier of the gate that is named. Outliers inflate the standard
+deviation, so on unbiased errors the `"std_zero"` gate removes fewer values than the default
+gate. A bias does not widen its cutoff, because the standard deviation is taken about the mean
+while the cutoff is centered on zero. The gate then removes good values: for normal errors
+with a bias of 3 standard deviations it removes about half of them, and with a bias above
+`nmad_mult` standard deviations it removes all of them and the gated statistics are NaN. Do
+not use it on errors with a bias that is large beside their spread, such as elevation
+differences before co-registration. ASPRS Ed. 2 (Appendix C.9) does not accept "over 3σ" as a
+reason to discard a checkpoint, so an ASPRS-style statement uses `gate="none"`. `rmse_robust`
+uses no gate and does not change with `gate`. For the vertical errors of one set of 113 surveyed
 checkpoints, the four values were 0.359 m with no gate, 0.243 m after the 3·std gate (107
 kept), 0.133 m after the 3·NMAD gate (88 kept) and 0.130 m for the robust RMSE. Report the
 ungated RMSE and the count kept beside any gated value. The `combined` and `horizontal`
-blocks return the gate name in `gate`; the per-axis reports hold numbers only.
+blocks return the gate name in `gate` and its multiplier in `gate_mult`; the per-axis reports
+hold statistics only.
 
 #### Display names
 
 `accuracy.STAT_LABELS` holds the display name of every statistic these reports return (the
-string flags `gate` and `ce_form` have no row). `accuracy.stat_label(key)` and
+flags `gate`, `gate_mult` and `ce_form` have no row). `accuracy.stat_label(key)` and
 `accuracy.format_stat(key, value, unit="m", decimals=2)` read it. Use them in figures, tables
 and reports instead of writing a label by hand, so that every consumer prints one statistic
 under one name. The table encodes the naming rules above: `rmse` is "RMSE" and `rmse_robust`

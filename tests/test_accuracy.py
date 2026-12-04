@@ -461,7 +461,7 @@ def test_error_report_3d_horizontal_block_ignores_u():
     u[400:500] = np.nan  # missing U
     rep = accuracy.error_report_3d(e, n, u)
     c, h = rep["combined"], rep["horizontal"]
-    assert set(h) == {"gate", "n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
+    assert set(h) == {"gate", "gate_mult", "n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
                       "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median",
                       "median_e", "median_n", "nmad_e", "nmad_n"}
     assert h["n"] == N and c["n"] == N - 100
@@ -477,7 +477,7 @@ def test_error_report_3d_horizontal_block_ignores_u():
                  accuracy.error_report(n)["rmse_robust"]), rel=1e-12)
     # with complete, U-clean input the two blocks agree
     rep2 = accuracy.error_report_3d(e, n, np.zeros(N))
-    for k in set(rep2["horizontal"]) - {"gate"}:
+    for k in set(rep2["horizontal"]) - {"gate", "gate_mult"}:
         assert rep2["horizontal"][k] == pytest.approx(rep2["combined"][k], rel=1e-12), k
 
 
@@ -674,7 +674,7 @@ def test_every_report_key_has_a_display_name():
     a row fails here, so no consumer has to invent a label."""
     rep = accuracy.error_report_3d(*(np.arange(40.0),) * 3)
     keys = {k for block in rep.values() for k in block} | set(accuracy.error_report([1.0, 2.0]))
-    keys -= {"ce_form", "gate"}  # string flags, not statistics
+    keys -= {"ce_form", "gate", "gate_mult"}  # flags, not statistics
     assert keys == set(accuracy.STAT_LABELS)
     assert accuracy.GATED_STATS < set(accuracy.STAT_LABELS)
     assert set(accuracy.BLOCK_LABELS) == set(rep)
@@ -721,6 +721,7 @@ def test_gated_stats_are_exactly_the_keys_the_gate_changes():
     changed = {k for blk in a for k in a[blk]
                if k not in ("gate", "ce_form") and a[blk][k] != b[blk][k]}
     assert changed == accuracy.GATED_STATS
+    assert "gate_mult" not in changed and a["combined"]["gate_mult"] == 3.0
 
 
 def test_block_and_gate_in_labels():
@@ -822,6 +823,9 @@ def test_error_report_3d_applies_the_named_gate_in_every_block(gate):
     e, n, u = (np.r_[rng.normal(0.2, 1, N - 40), rng.normal(0, 25, 40)] for _ in range(3))
     e[:50], u[40:120] = np.nan, np.nan
     rep = accuracy.error_report_3d(e, n, u, gate=gate)
+    assert rep["combined"]["gate_mult"] == rep["horizontal"]["gate_mult"] == 3.0
+    assert accuracy.error_report_3d(e, n, u, nmad_mult=np.inf, gate=gate)[
+        "horizontal"]["gate_mult"] == np.inf
     assert rep["combined"]["gate"] == rep["horizontal"]["gate"] == gate
     assert all("gate" not in rep[k] for k in "enu")
     for k, v in (("e", e), ("n", n), ("u", u)):
@@ -838,3 +842,61 @@ def test_error_report_3d_applies_the_named_gate_in_every_block(gate):
     assert h["n_used"] == int(kh.sum())
     if gate == "nmad_median":
         assert rep == accuracy.error_report_3d(e, n, u)
+
+
+def test_std_zero_gate_definition_and_its_bias_failure():
+    """std about the MEAN (ddof=0), cutoff about ZERO, boundary inclusive."""
+    rng = np.random.default_rng(8)
+    # biased, no blunders: every value is beyond 3*std of zero -> all rejected
+    a = 5.0 + rng.normal(0, 0.1, 50)
+    assert not accuracy.gate_mask(a, gate="std_zero").any()
+    r = accuracy.error_report(a, gate="std_zero")
+    assert r["n_used"] == 0 and np.isnan(r["rmse"]) and r["rmse_robust"] > 4.9
+    assert np.isnan(accuracy.ce90(a, a, gate="std_zero"))
+    assert accuracy.error_report(a)["n_used"] >= 45          # the default gate keeps them
+    # an RMS-about-zero cutoff would keep all of these
+    assert (np.abs(a) <= 3 * np.sqrt((a ** 2).mean())).all()
+    # constant nonzero: std is 0, so no gate
+    assert accuracy.gate_mask(np.full(4, 5.0), gate="std_zero").all()
+    # inclusive boundary and ddof=0: [-1, 1, c] with c = 3*std exactly is kept
+    b = np.array([-3.0, 3.0, 0.0, 0.0, 0.0, 0.0])            # std(ddof=0) = sqrt(3)
+    assert b.std() == np.sqrt(3.0)
+    assert accuracy.gate_mask(b, mult=3.0 / b.std(), gate="std_zero").all()   # |x| == cutoff
+    assert accuracy.gate_mask(b, mult=0.999 * 3.0 / b.std(), gate="std_zero").sum() == 4
+    c = np.array([-3.0, 3.0, 0.0])        # std ddof=0 is 2.449, ddof=1 is 3.0
+    assert accuracy.gate_mask(c, mult=1.1, gate="std_zero").sum() == 1
+    assert (np.abs(c) <= 1.1 * c.std(ddof=1)).all()
+
+
+def test_gate_name_is_checked_before_any_early_return():
+    for call in (lambda: accuracy.ce90([], [], gate="bogus"),
+                 lambda: accuracy.ce90([np.nan], [1.0], gate="bogus"),
+                 lambda: accuracy.error_report([], gate="bogus"),
+                 lambda: accuracy.error_report_3d(*(np.array([]),) * 3, gate="bogus")):
+        with pytest.raises(ValueError, match="gate"):
+            call()
+    with pytest.raises(ValueError, match="count"):
+        accuracy.format_stat("n", np.inf)
+    assert accuracy.format_stat("rmse", 0.2, unit=" m") == "RMSE 0.20 m"
+
+
+@pytest.mark.parametrize("gate", ["nmad_median", "std_zero", "none"])
+def test_horizontal_block_gates_on_rows_finite_in_both_axes_for_every_gate(gate):
+    """E is present and shifted where N is missing: a gate set by E's own finite
+    values is a different gate from the one set by the rows of the block."""
+    rng = np.random.default_rng(9)
+    e, n = rng.normal(0, 1, 400), rng.normal(0, 1, 400)
+    n[:300] = np.nan
+    e[:300] += 10.0
+    e[395:] = 6.0
+    h = accuracy.error_report_3d(e, n, np.zeros(400), gate=gate)["horizontal"]
+    fh = np.isfinite(e) & np.isfinite(n)
+    kh = accuracy.gate_mask(e[fh], gate=gate) & accuracy.gate_mask(n[fh], gate=gate)
+    own = accuracy.gate_mask(e, gate=gate) & accuracy.gate_mask(n, gate=gate)
+    assert h["n"] == 100 and h["n_used"] == int(kh.sum())
+    assert h["ce90_empirical"] == accuracy.ce90(e, n, gate=gate)
+    if gate == "none":
+        assert h["n_used"] == 100
+    else:
+        assert not kh[95:].any() and 90 <= h["n_used"] <= 95
+        assert int(own.sum()) != h["n_used"]

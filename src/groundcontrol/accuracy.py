@@ -140,11 +140,14 @@ def gate_mask(values, mult: float = 3.0, gate: str = "nmad_median") -> np.ndarra
 
     - ``"nmad_median"`` (the default of every report): :func:`robust_mask`,
       |x - median| <= ``mult``*NMAD.
-    - ``"std_zero"``: |x| <= ``mult``*std, one pass, with the population
-      standard deviation (ddof=0) of the finite values and the cutoff centered
-      on ZERO, not on the mean or median. Outliers and a bias both widen this
-      cutoff, so it removes fewer values than the default. No gate is applied
-      when the standard deviation is 0.
+    - ``"std_zero"``: |x| <= ``mult``*std, one pass. std is the population
+      standard deviation (ddof=0) of the finite values, taken about their
+      MEAN, and the cutoff is centered on ZERO. Outliers inflate std and so
+      widen the cutoff. A bias does not widen it and moves the values toward
+      its edge: with a bias of 3 std about half of the good values are
+      removed, and with a bias above ``mult``*std all of them are. Use it
+      only on errors whose bias is small beside their spread. No gate is
+      applied when the standard deviation is 0.
     - ``"none"``: every finite value. ``mult=np.inf`` gives the same result
       with either other gate.
 
@@ -221,10 +224,11 @@ def error_report(series, nmad_mult: float = 3.0, gate: str = "nmad_median") -> d
 
     ``gate`` names the outlier gate (see :func:`gate_mask`): ``"nmad_median"``
     (default, the gate described above), ``"std_zero"`` (|x| <= ``nmad_mult``
-    *std, cutoff centered on zero) or ``"none"``. ``nmad_mult`` is the
-    multiplier of whichever gate is named. The ungated RMSE, the RMSE after
-    each gate and ``rmse_robust`` are different numbers on data with outliers
-    or a bias, so never print a gated value without its gate
+    *std, cutoff centered on zero; it also removes good values when the
+    errors are biased) or ``"none"``. ``nmad_mult`` is the multiplier of
+    whichever gate is named. The ungated RMSE, the RMSE after each gate and
+    ``rmse_robust`` are different numbers on data with outliers, so never
+    print a gated value without its gate
     (:func:`stat_label` appends it). This report stays all-numeric and does
     not return the name; :func:`error_report_3d` returns it in its
     ``combined`` and ``horizontal`` blocks.
@@ -271,8 +275,9 @@ def error_report(series, nmad_mult: float = 3.0, gate: str = "nmad_median") -> d
     )
     f = a[gate_mask(a, nmad_mult, gate)]  # NMAD == 0 / inf -> no gate, see robust_mask
     if f.size == 0:
-        # only reachable for nmad_mult < 1/NMAD_CONSTANT (see _check_nmad_mult);
-        # the robust pair still describes the input, the parametric set does not exist
+        # reachable for nmad_mult < 1/NMAD_CONSTANT (see _check_nmad_mult), and for
+        # gate="std_zero" when abs(bias) exceeds nmad_mult*std; the robust pair
+        # still describes the input, the parametric set does not exist
         logger.warning("error_report: the %s rejected all %d residuals; "
                        "parametric stats are NaN", gate_label(gate, nmad_mult), a.size)
         return dict(n=int(a.size), median=med, nmad=nmad, n_used=0,
@@ -296,6 +301,8 @@ def ce90(dx, dy, nmad_mult: float = 3.0, gate: str = "nmad_median") -> float:
     a ``nmad_mult``*NMAD-per-axis outlier gate (NGA-style circular error).
     ``gate`` names another gate (:func:`gate_mask`), applied per axis."""
     nmad_mult = _check_nmad_mult(nmad_mult)
+    if gate not in GATES:
+        raise ValueError(f"gate must be one of {GATES}, got {gate!r}")
     dx = np.asarray(dx, dtype="float64")
     dy = np.asarray(dy, dtype="float64")
     fin = np.isfinite(dx) & np.isfinite(dy)
@@ -371,14 +378,16 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0, gate: str = "nmad_median
     ``ce90_empirical``, ``ce95_empirical``, ``ce90_about_median`` (gated rows;
     medians from all ``n`` rows), and ``rmse_r_robust``, ``q632_r``,
     ``median_e``, ``median_n``, ``nmad_e``, ``nmad_n`` (all ``n`` rows).
-    ``combined`` is not affected by this block and stays the block to use when horizontal and vertical numbers must
-    describe one point set.
+    ``combined`` is not affected by this block and stays the block to use
+    when horizontal and vertical numbers must describe one point set.
 
     ``nmad_mult=np.inf`` disables every gate: per-axis and combined statistics
     then use all rows finite in the respective axes. ``gate`` names the gate
     every block applies (:func:`gate_mask`; default ``"nmad_median"``), with
     the row selections described above. ``combined`` and ``horizontal``
-    return the name in ``gate``; the per-axis blocks stay all-numeric.
+    return the name in ``gate`` and the multiplier in ``gate_mult`` (``inf``
+    for an ungated report under any name), so a saved report can state its
+    own gate; the per-axis blocks stay all-numeric.
 
     Logs a warning when ``combined.n_used`` — the rows left after the joint
     gate, the sample every combined statistic is computed on — is below
@@ -407,7 +416,8 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0, gate: str = "nmad_median
     e, n, u = de[keep], dn[keep], du[keep]
     nan = float("nan")
     combined = dict(
-        gate=gate, n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
+        gate=gate, gate_mult=nmad_mult,
+        n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, bias_3d=nan, rmse_r=nan, rmse_3d=nan,
         ce90_empirical=nan, ce95_empirical=nan, ce90_formula=nan, ce95_formula=nan,
         ce_form=None,
@@ -482,7 +492,8 @@ def _horizontal_report(de, dn, nmad_mult: float, gate: str = "nmad_median") -> d
     keep = gate_mask(ef, nmad_mult, gate) & gate_mask(nf, nmad_mult, gate)
     e, n = ef[keep], nf[keep]
     out = dict(
-        gate=gate, n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
+        gate=gate, gate_mult=nmad_mult,
+        n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, rmse_r=nan, ce90_empirical=nan, ce95_empirical=nan,
         rmse_r_robust=nan, q632_r=nan, ce90_about_median=nan,
         median_e=nan, median_n=nan, nmad_e=nan, nmad_n=nan,
@@ -511,7 +522,8 @@ def _horizontal_report(de, dn, nmad_mult: float, gate: str = "nmad_median") -> d
 # is (display name, kind); kind is "count" (integer, no unit), "signed" (a length
 # that can be negative, printed with its sign) or "length". Definitions and the
 # rules on which name may be used for which value: docs/accuracy_conventions.md.
-# The string flags ``gate`` and ``ce_form`` are not statistics and have no row.
+# The flags ``gate``, ``gate_mult`` and ``ce_form`` describe how a block was
+# computed; they are not statistics and have no row.
 STAT_LABELS = MappingProxyType({
     "n": ("n", "count"),
     "n_used": ("n used", "count"),
@@ -617,8 +629,8 @@ def format_stat(key: str, value, unit: str = "m", decimals: int = 2, label: bool
     """One statistic as text: ``format_stat("rmse_robust", 0.1523)`` gives
     ``"robust RMSE 0.15 m"``.
 
-    Counts print as integers without a unit (a non-integer count raises
-    ``ValueError``); medians and the mean print with their sign; ``None`` and
+    Counts print as integers without a unit (a non-integer or infinite count
+    raises ``ValueError``); medians and the mean print with their sign; ``None`` and
     NaN print as ``n/a`` and an infinite value as ``inf``. ``unit`` is
     appended as given (the reports do not know the unit of their input).
     ``block``, ``gate`` and ``nmad_mult`` go to :func:`stat_label`.
@@ -631,12 +643,12 @@ def format_stat(key: str, value, unit: str = "m", decimals: int = 2, label: bool
     if np.isnan(v):
         text = "n/a"
     elif kind == "count":
-        if v != int(v):
+        if not np.isfinite(v) or v != int(v):
             raise ValueError(f"{key} is a count, got {value!r}")
         text = f"{int(v)}"
     else:
         num = f"{v:{'+' if kind == 'signed' else ''}.{decimals}f}"
         if float(num) == 0:  # no "-0.00"
             num = f"{0.0:{'+' if kind == 'signed' else ''}.{decimals}f}"
-        text = f"{num} {unit}".rstrip()
+        text = f"{num} {unit.strip()}".rstrip()
     return f"{name} {text}" if label else text

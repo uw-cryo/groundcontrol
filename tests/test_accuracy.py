@@ -127,7 +127,7 @@ def test_robust_normalize_inclusive_boundary_matches_error_report():
     assert med == 0.0 and nmad == 1.4826
     mask = robust_normalize(_gdf(v), "dh", nmad_mult=3.0)
     assert bool(mask.iloc[-1])  # strict '<' (pre-consolidation) rejected it
-    assert accuracy.error_report(v)["n_outliers"] == 0
+    assert accuracy.error_report(v, gate="nmad_median")["n_outliers"] == 0
 
 
 def test_robust_normalize_inf_with_zero_nmad_keeps_all(caplog):
@@ -301,7 +301,7 @@ def test_error_report_3d_gate_uses_each_axis_own_finite_set():
     dn = np.zeros(9)
     du = np.zeros(9)
     du[[0, 1, 2]] = np.nan
-    rep = accuracy.error_report_3d(de, dn, du)
+    rep = accuracy.error_report_3d(de, dn, du, gate="nmad_median")
     assert rep["e"]["n_outliers"] == 0
     c = rep["combined"]
     assert c["n"] == 6 and c["n_used"] == 6 and c["n_outliers"] == 0
@@ -319,7 +319,7 @@ def test_error_report_3d_empty_returns_nan(caplog):
     import logging
     with caplog.at_level(logging.WARNING, logger="groundcontrol.accuracy"):
         c = accuracy.error_report_3d([], [], [])["combined"]
-    assert "0 joint checkpoints after the outlier gate (n_used), below" in caplog.text
+    assert "0 joint checkpoints (n_used), below" in caplog.text  # ungated call: no gate named
     assert c["n"] == 0 and c["n_used"] == 0 and c["ce_form"] is None
     assert np.isnan(c["rmse_r"]) and np.isnan(c["ce90_formula"]) and np.isnan(c["le90_empirical"])
 
@@ -449,7 +449,7 @@ def test_error_report_3d_robust_combined_and_q632():
     assert c["q632_r"] == pytest.approx(c["rmse_r"], rel=0.01)
     assert np.percentile(np.hypot(e, n), 68.3) > 1.04 * c["rmse_r"]
     # gate-independent
-    g = accuracy.error_report_3d(e, n, u)["combined"]
+    g = accuracy.error_report_3d(e, n, u, gate="nmad_median")["combined"]
     assert all(g[k] == c[k] for k in ("rmse_r_robust", "rmse_3d_robust", "q632_r"))
 
 
@@ -491,10 +491,10 @@ def test_error_report_3d_horizontal_block_rows_match_ce90_with_mismatched_nan():
     set the E gate (they did in the first version: n_used 0, NaN statistics)."""
     e = np.r_[[0, .1, -.1, .2, -.2, .05], 10 + np.linspace(-.5, .5, 10)]
     n = np.r_[[0, .1, -.1, .2, -.2, .05], np.full(10, np.nan)]
-    rep = accuracy.error_report_3d(e, n, np.zeros_like(e))
+    rep = accuracy.error_report_3d(e, n, np.zeros_like(e), gate="nmad_median")
     h = rep["horizontal"]
     assert h["n"] == 6 and h["n_used"] == 6
-    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n), rel=1e-12)
+    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n, gate="nmad_median"), rel=1e-12)
     assert h["rmse_r"] == pytest.approx(np.sqrt(2 * (e[:6] ** 2).mean()))
     assert rep["e"]["n"] == 16  # the per-axis report still describes every finite E
 
@@ -861,7 +861,7 @@ def test_std_zero_gate_definition_and_its_bias_failure():
     r = accuracy.error_report(a, gate="std_zero")
     assert r["n_used"] == 0 and np.isnan(r["rmse"]) and r["rmse_robust"] > 4.9
     assert np.isnan(accuracy.ce90(a, a, gate="std_zero"))
-    assert accuracy.error_report(a)["n_used"] >= 45          # the default gate keeps them
+    assert accuracy.error_report(a, gate="nmad_median")["n_used"] >= 45   # the NMAD gate keeps them
     # an RMS-about-zero cutoff would keep all of these
     assert (np.abs(a) <= 3 * np.sqrt((a ** 2).mean())).all()
     # constant nonzero: std is 0, so no gate

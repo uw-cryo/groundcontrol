@@ -83,10 +83,10 @@ def med_nmad(series, s: float = NMAD_CONSTANT) -> tuple[float, float]:
 def _check_nmad_mult(nmad_mult) -> float:
     """Validate an outlier-gate multiplier: > 0 (``+inf`` allowed), else ValueError.
 
-    The gate keeps |x - median| <= nmad_mult*NMAD. ``nmad_mult=np.inf`` is the
-    documented way to switch the gate OFF and get the ungated ("raw") report
-    ASPRS Ed. 2 wants beside the gated one (outliers are investigated, not
-    silently dropped) — every finite value passes an infinite gate. A
+    The gate keeps |x - median| <= nmad_mult*NMAD. ``nmad_mult=np.inf``
+    switches a gate OFF — every finite value passes an infinite gate. (The
+    reports apply no gate unless asked, see ``_resolve_gate``; ASPRS Ed. 2
+    wants outliers investigated, not silently dropped.) A
     non-positive or NaN multiplier is a caller bug (NaN comparisons keep
     nothing), so fail loud. Note that any nmad_mult below 1/NMAD_CONSTANT
     (~0.674) can still legitimately reject every value — the MAD only
@@ -161,7 +161,8 @@ def gate_mask(values, mult: float = 3.0, gate: str = "nmad_median") -> np.ndarra
     """Outlier gate by name: boolean array, True where ``values`` is finite and
     passes the gate. Non-finite values are always False.
 
-    - ``"nmad_median"`` (the default of every report): :func:`robust_mask`,
+    - ``"nmad_median"`` (what a report applies when given ``nmad_mult``
+      alone): :func:`robust_mask`,
       |x - median| <= ``mult``*NMAD.
     - ``"std_zero"``: |x| <= ``mult``*std, one pass. std is the population
       standard deviation (ddof=0) of the finite values, taken about their
@@ -170,7 +171,8 @@ def gate_mask(values, mult: float = 3.0, gate: str = "nmad_median") -> np.ndarra
       its edge: for normal errors a bias of ``mult``*std removes about half
       of the good values, and the share grows with the bias (for ``mult`` 3,
       about 84 % at 4 std and 98 % at 5 std). When every value lies beyond the
-      cutoff all are removed. Use it only on errors whose bias is small beside their spread. No gate is
+      cutoff all are removed. Use it only on errors whose bias is small beside
+      their spread. No gate is
       applied when the standard deviation is 0.
     - ``"none"``: every finite value. ``mult=np.inf`` gives the same result
       with either other gate.
@@ -241,7 +243,9 @@ def error_report(series, nmad_mult: float | None = None, gate: str | None = None
     Base Specification 2024; NGA-style LE90/LE95 as empirical |error|
     percentiles). Report both sets. No value is removed unless a gate is asked
     for; ``n_flagged`` counts the values beyond 3*NMAD of the median, the
-    candidates to investigate.
+    candidates to investigate. It is 0 when NMAD is 0 (more than half the
+    values identical), where the NMAD gate is not defined, even if blunders
+    are present.
 
     Returns: n, median, nmad, n_flagged (all finite values); n_used,
     n_outliers, mean, std (1-sigma, ddof=1), rmse, le90, le95 (the values
@@ -269,8 +273,8 @@ def error_report(series, nmad_mult: float | None = None, gate: str | None = None
     - ``rmse_robust`` = sqrt(median^2 + NMAD^2). RMSE^2 = mean^2 + variance,
       so this replaces each term by its robust estimate. For a large sample of
       normally distributed errors it estimates the UNGATED RMSE
-      (``nmad_mult=np.inf``); for a large sample of normal errors the gated
-      ``rmse`` is about 1.3 % below the ungated RMSE at zero mean (less with a
+      (the default ``rmse``); for a large sample of normal errors an ``rmse``
+      gated at 3*NMAD is about 1.3 % below the ungated RMSE at zero mean (less with a
       bias) because the gate truncates the tails, and more than that in small
       samples. It is this package's definition, not a published one: call it
       "robust RMSE" with the formula at first use, never plain "RMSE". When
@@ -479,10 +483,11 @@ def error_report_3d(de, dn, du, nmad_mult: float | None = None,
         # post-gate count (n_used), the sample the combined stats describe; placed
         # before the size guard so zero usable rows (empty input, all non-finite,
         # disjoint per-axis gates) is reported loudly, not just as NaNs
+        gated = gate != "none" and np.isfinite(nmad_mult)
         logger.warning(
-            "error_report_3d: %d joint checkpoints after the outlier gate (n_used), "
+            "error_report_3d: %d joint checkpoints%s (n_used), "
             "below the ASPRS Ed. 2 minimum of %d for a formal accuracy statement",
-            e.size, ASPRS_MIN_CHECKPOINTS)
+            e.size, " after the outlier gate" if gated else "", ASPRS_MIN_CHECKPOINTS)
     if e.size:
         rmse_e, rmse_n, rmse_u = (float(np.sqrt((v ** 2).mean())) for v in (e, n, u))
         r = np.hypot(e, n)

@@ -235,7 +235,9 @@ selects the `"nmad_median"` gate with that multiplier, which is what the argumen
 before `gate` existed, so older calls that pass it return what they always returned
 (`nmad_mult=np.inf` is ungated). A call with neither argument used to apply the 3·NMAD gate
 and now applies none. Every report returns `n_flagged`, the number of values the
-`"nmad_median"` gate would remove, whether or not a gate is applied.
+`"nmad_median"` gate would remove, whether or not a gate is applied. It is 0 when NMAD is 0
+(more than half the values identical), where that gate is not defined, even if blunders are
+present.
 
 Outliers inflate the standard deviation, so on unbiased errors the `"std_zero"` gate removes
 fewer values than the `"nmad_median"` gate. A bias does not widen its cutoff, because the standard deviation is taken about the mean

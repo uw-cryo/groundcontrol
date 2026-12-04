@@ -443,10 +443,10 @@ def test_error_report_zero_nmad_skips_gate():
     """Quantized residuals (>=50% identical) collapse NMAD to 0; the gate must
     then keep everything, never report fake-perfect stats."""
     from groundcontrol.accuracy import error_report
-    r = error_report([0.0] * 10 + [0.01] * 5)
-    assert r["n_outliers"] == 0 and r["n_used"] == 15
+    r = error_report([0.0] * 10 + [0.01] * 5, gate="nmad_median")
+    assert r["n_outliers"] == 0 and r["n_used"] == 15 and r["n_flagged"] == 0
     assert r["rmse"] > 0
-    r2 = error_report([0.05] * 8 + [0.06] * 4 + [0.30])
+    r2 = error_report([0.05] * 8 + [0.06] * 4 + [0.30], gate="nmad_median")
     assert r2["n_outliers"] == 0 and r2["mean"] > 0.05
 
 
@@ -727,8 +727,13 @@ def test_stats_table_shows_robust_rmse_and_flag_count():
     rng = np.random.default_rng(0)
     dz = np.r_[rng.normal(0.05, 0.10, 30), 8.0]
     head, row = (t for t, _c, _b in stats_table([("NVA", dz, "k")]))
-    assert head.split() == ["n", "med(m)", "NMAD(m)", "rRMSE(m)", "mean(m)", "σ(m)",
-                            "RMSE(m)", "LE90(m)", "flag"]
+    assert head.split() == ["(m)", "n", "med", "NMAD", "rRMSE", "mean", "σ",
+                            "RMSE", "LE90", "flag"]
     cells = row.split()
     assert cells[1] == "31" and cells[-1] == "1" and len(head) == len(row)
-    assert float(cells[4]) < 0.2 and float(cells[7]) == pytest.approx(1.44, abs=0.01)
+    med, nmad = np.median(dz), 1.4826 * np.median(np.abs(dz - np.median(dz)))
+    assert cells[4] == f"{np.hypot(med, nmad):.2f}"      # the robust RMSE cell
+    assert float(cells[7]) == pytest.approx(1.44, abs=0.01)
+    # a median flagged with * still fits its cell, and so does +/-99.99
+    wide = stats_table([("NVA", dz - 99.9, "k")], flagged={"NVA"})
+    assert len({len(t) for t, _c, _b in wide}) == 1

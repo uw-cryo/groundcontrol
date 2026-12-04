@@ -30,7 +30,7 @@ located on the map; dense classes are never labeled. This is the standard
 pairs don't overplot, empirical tier-snapped color limits, lidar project
 boundaries dashed for seam checks, and both statistical tracks on the
 histogram — robust median/NMAD over all points plus the parametric set the
-cal/val community expects (mean, σ, RMSE, LE90 after a 3·NMAD gate; ASPRS
+cal/val community expects (mean, σ, RMSE, LE90 over all points; ASPRS
 Ed. 2 / USGS LBS vocabulary). Unsampled points (mosaic gaps) are counted in
 the title, never silently dropped; the stated 3D transform budget for the
 control landing is printed on every histogram.

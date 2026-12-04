@@ -146,14 +146,16 @@ the block they are in (table below) and do not change with `nmad_mult`.
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
   the mean by the median and the standard deviation by NMAD. For a large sample of normally
   distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal
-  errors the gated `rmse` is about 1.3 % lower at zero mean, and less with a bias, because the
-  gate truncates the tails; in a small sample the difference is larger (a mean of about 3 % at
-  31 points). When NMAD is 0, which happens when more than half the residuals are identical
+  errors the gated `rmse` is about 1.3 % below the ungated RMSE at zero mean, and less with a
+  bias, because the gate truncates the tails. In a small sample the gated `rmse` is lower
+  still: at 31 points its mean is about 3 % below the ungated RMSE and about 2 % below
+  `rmse_robust`. When NMAD is 0, which happens when more than half the residuals are identical
   (quantized heights), it reduces to |median| and understates the error. Check the NMAD of the
   same rows before reporting it: `nmad` for a per-axis report, and `nmad_e`, `nmad_n` and
   `nmad_u` of the same block for the horizontal and combined blocks. **This is our
   definition.** We found no published source that combines the median and NMAD into one
-  number: Höhle and Höhle (2009) report them separately, and ASPRS Ed. 2 lists robust statistics among the needs it does not address. Call it
+  number: Höhle and Höhle (2009) report them separately, and ASPRS Ed. 2 lists robust
+  statistics among the needs it does not address. Call it
   "robust RMSE" (robust RMSE_r, robust RMSE_3D), give the formula at first use in every
   document, table or figure, and never write plain RMSE for it: ASPRS-style accuracy statements
   use RMSE itself.
@@ -193,8 +195,8 @@ an independent source of higher accuracy. (The conversion factors used here are 
 `error_report_3d`: 1.5175 × RMSE_r for equal axes and 1.6449 × RMSE_V. Edition 2 Version 1.0
 prints the per-axis factor 2.1460 beside "RMSE_H" in its Example 3.) The same standard asks
 that biases be removed from a data set before the accuracy assessment. Its Section 7.2 asks
-that a mean error over 25 % of the target RMSE be investigated and reported in the metadata.
-So a large median offset is itself a finding to
+that a mean error over 25 % of the target RMSE be investigated and the findings reported in
+the metadata. So a large mean or median offset is itself a finding to
 report, not a reason to quote only the bias-removed values.
 
 `ce90_about_median` and `le90_about_median` are the same percentiles after bias removal: the
@@ -210,16 +212,42 @@ per-axis `median` when the axes are missing in different rows.
 `resid_stats` is the older ungated helper and returns the population standard deviation
 (ddof=0); `error_report` returns the sample value (ddof=1).
 
+#### RMSE with and without outlier removal
+
+The ungated RMSE, the RMSE after an outlier gate and the robust RMSE are different numbers
+whenever the errors have outliers or a bias. All of them are kept, each under its own name.
+`error_report`, `error_report_3d` and `ce90` take a `gate` argument:
+
+| `gate` | rows kept | use |
+|---|---|---|
+| `"none"` | every finite value (the same as `nmad_mult=np.inf`) | the RMSE of an ASPRS-style accuracy statement |
+| `"nmad_median"` (default) | \|x − median\| ≤ `nmad_mult` · NMAD | the parametric track of this package |
+| `"std_zero"` | \|x\| ≤ `nmad_mult` · std, one pass, cutoff centered on zero | a milder blunder filter used by some figures |
+
+`nmad_mult` is the multiplier of the gate that is named. Outliers and a bias both widen the
+`"std_zero"` cutoff, so it removes fewer values than the default gate. `rmse_robust` uses no
+gate and does not change with `gate`. For the vertical errors of one set of 113 surveyed
+checkpoints, the four values were 0.359 m with no gate, 0.243 m after the 3·std gate (107
+kept), 0.133 m after the 3·NMAD gate (88 kept) and 0.130 m for the robust RMSE. Report the
+ungated RMSE and the count kept beside any gated value. The `combined` and `horizontal`
+blocks return the gate name in `gate`; the per-axis reports hold numbers only.
+
 #### Display names
 
-`accuracy.STAT_LABELS` holds the display name of every key these reports return, and
-`accuracy.stat_label(key)` and `accuracy.format_stat(key, value, unit="m", decimals=2)` read it.
-Use them in figures, tables and reports instead of writing a label by hand, so that every
-consumer prints one statistic under one name. The table encodes the naming rules above:
-`rmse` is "RMSE" and `rmse_robust` is "robust RMSE"; `ce90_empirical` is "CE90" and
-`ce90_about_median` is "CE90 about the median". A key that is not in the table raises
-`KeyError`. A name does not say whether the outlier gate was applied, so state `nmad_mult`
-and `n_outliers` beside any gated value.
+`accuracy.STAT_LABELS` holds the display name of every statistic these reports return (the
+string flags `gate` and `ce_form` have no row). `accuracy.stat_label(key)` and
+`accuracy.format_stat(key, value, unit="m", decimals=2)` read it. Use them in figures, tables
+and reports instead of writing a label by hand, so that every consumer prints one statistic
+under one name. The table encodes the naming rules above: `rmse` is "RMSE" and `rmse_robust`
+is "robust RMSE"; `ce90_empirical` is "CE90" and `ce90_about_median` is "CE90 about the
+median". A key that is not in the table raises `KeyError`.
+
+A name alone does not identify the block or the gate. The same key holds different values in
+the `combined` and `horizontal` blocks, and under different gates. Both functions take
+`block=` and `gate=` (with `nmad_mult=`) and add them to the name:
+`stat_label("rmse", block="u", gate="std_zero")` gives "dU RMSE (3*std gate about zero)".
+The gate is added only to the keys in `accuracy.GATED_STATS`, the values computed on the
+gated rows. Pass both whenever values from more than one block or gate appear together.
 
 TODO next round: `epoch_acc_m` from the stage-2 propagate_epoch tiers (MIDAS σ·Δt / field
 quality / PMM bound), kept separate from the fail-loud `epoch_residual_m` (unmodeled motion).

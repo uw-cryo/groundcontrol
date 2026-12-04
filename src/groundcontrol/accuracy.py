@@ -11,6 +11,7 @@ are documented in docs/accuracy_conventions.md.
 from __future__ import annotations
 
 import logging
+from types import MappingProxyType
 
 import numpy as np
 
@@ -130,6 +131,42 @@ def robust_mask(values, nmad_mult: float = 3.0) -> np.ndarray:
     return keep
 
 
+GATES = ("nmad_median", "std_zero", "none")
+
+
+def gate_mask(values, mult: float = 3.0, gate: str = "nmad_median") -> np.ndarray:
+    """Outlier gate by name: boolean array, True where ``values`` is finite and
+    passes the gate. Non-finite values are always False.
+
+    - ``"nmad_median"`` (the default of every report): :func:`robust_mask`,
+      |x - median| <= ``mult``*NMAD.
+    - ``"std_zero"``: |x| <= ``mult``*std, one pass, with the population
+      standard deviation (ddof=0) of the finite values and the cutoff centered
+      on ZERO, not on the mean or median. Outliers and a bias both widen this
+      cutoff, so it removes fewer values than the default. No gate is applied
+      when the standard deviation is 0.
+    - ``"none"``: every finite value. ``mult=np.inf`` gives the same result
+      with either other gate.
+
+    Raises ``ValueError`` for an unknown gate name, non-1-D input, and a NaN
+    or non-positive ``mult``.
+    """
+    if gate not in GATES:
+        raise ValueError(f"gate must be one of {GATES}, got {gate!r}")
+    mult = _check_nmad_mult(mult)
+    if gate == "nmad_median":
+        return robust_mask(values, mult)
+    a = np.asarray(values, dtype="float64")
+    if a.ndim != 1:
+        raise ValueError(f"gate_mask expects a 1-D array, got ndim={a.ndim}")
+    keep = np.isfinite(a)
+    if gate == "std_zero" and keep.any() and np.isfinite(mult):
+        sig = a[keep].std()
+        if sig > 0:
+            keep[keep] = np.abs(a[keep]) <= mult * sig
+    return keep
+
+
 def robust_normalize(gdf, col: str, nmad_mult: float = 3.0):
     """Boolean mask of rows within ± ``nmad_mult``·NMAD of the median of ``col``.
 
@@ -166,7 +203,7 @@ def resid_stats(series) -> dict:
     )
 
 
-def error_report(series, nmad_mult: float = 3.0) -> dict:
+def error_report(series, nmad_mult: float = 3.0, gate: str = "nmad_median") -> dict:
     """Cal/val-standard error report: robust AND parametric stats, dual-track.
 
     The robust pair (median/NMAD) is computed on ALL finite residuals; the
@@ -182,6 +219,16 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
     ``nmad_mult=np.inf`` disables the gate (``n_used == n``) for the ungated
     "raw" row that is reported beside the gated one.
 
+    ``gate`` names the outlier gate (see :func:`gate_mask`): ``"nmad_median"``
+    (default, the gate described above), ``"std_zero"`` (|x| <= ``nmad_mult``
+    *std, cutoff centered on zero) or ``"none"``. ``nmad_mult`` is the
+    multiplier of whichever gate is named. The ungated RMSE, the RMSE after
+    each gate and ``rmse_robust`` are different numbers on data with outliers
+    or a bias, so never print a gated value without its gate
+    (:func:`stat_label` appends it). This report stays all-numeric and does
+    not return the name; :func:`error_report_3d` returns it in its
+    ``combined`` and ``horizontal`` blocks.
+
     Three more robust values, all on ALL finite residuals like median/nmad
     (``nmad_mult`` does not change them):
 
@@ -189,8 +236,8 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
       so this replaces each term by its robust estimate. For a large sample of
       normally distributed errors it estimates the UNGATED RMSE
       (``nmad_mult=np.inf``); for a large sample of normal errors the gated
-      ``rmse`` beside it is about 1.3 % lower at zero mean (less with a bias)
-      because the gate truncates the tails, and more than that in small
+      ``rmse`` is about 1.3 % below the ungated RMSE at zero mean (less with a
+      bias) because the gate truncates the tails, and more than that in small
       samples. It is this package's definition, not a published one: call it
       "robust RMSE" with the formula at first use, never plain "RMSE". When
       NMAD is 0 (more than half the values identical, routine for quantized
@@ -207,6 +254,8 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
     conventional accuracy value and includes the bias.
     """
     nmad_mult = _check_nmad_mult(nmad_mult)
+    if gate not in GATES:
+        raise ValueError(f"gate must be one of {GATES}, got {gate!r}")
     a = np.asarray(series, dtype="float64")
     a = a[np.isfinite(a)]
     if a.size == 0:
@@ -220,12 +269,12 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
         q683_abs=float(np.percentile(np.abs(a), Q683)),
         q95_abs=float(np.percentile(np.abs(a), 95)),
     )
-    f = a[robust_mask(a, nmad_mult)]  # NMAD == 0 / inf -> no gate, see robust_mask
+    f = a[gate_mask(a, nmad_mult, gate)]  # NMAD == 0 / inf -> no gate, see robust_mask
     if f.size == 0:
         # only reachable for nmad_mult < 1/NMAD_CONSTANT (see _check_nmad_mult);
         # the robust pair still describes the input, the parametric set does not exist
-        logger.warning("error_report: the %g*NMAD gate rejected all %d residuals; "
-                       "parametric stats are NaN", nmad_mult, a.size)
+        logger.warning("error_report: the %s rejected all %d residuals; "
+                       "parametric stats are NaN", gate_label(gate, nmad_mult), a.size)
         return dict(n=int(a.size), median=med, nmad=nmad, n_used=0,
                     n_outliers=int(a.size), mean=np.nan, std=np.nan, rmse=np.nan,
                     le90=np.nan, le95=np.nan, **robust, le90_about_median=np.nan)
@@ -242,9 +291,10 @@ def error_report(series, nmad_mult: float = 3.0) -> dict:
     )
 
 
-def ce90(dx, dy, nmad_mult: float = 3.0) -> float:
+def ce90(dx, dy, nmad_mult: float = 3.0, gate: str = "nmad_median") -> float:
     """Empirical CE90 (m): 90th percentile of horizontal radial error, after
-    a ``nmad_mult``*NMAD-per-axis outlier gate (NGA-style circular error)."""
+    a ``nmad_mult``*NMAD-per-axis outlier gate (NGA-style circular error).
+    ``gate`` names another gate (:func:`gate_mask`), applied per axis."""
     nmad_mult = _check_nmad_mult(nmad_mult)
     dx = np.asarray(dx, dtype="float64")
     dy = np.asarray(dy, dtype="float64")
@@ -252,12 +302,12 @@ def ce90(dx, dy, nmad_mult: float = 3.0) -> float:
     dx, dy = dx[fin], dy[fin]
     if not dx.size:
         return float("nan")
-    keep = robust_mask(dx, nmad_mult) & robust_mask(dy, nmad_mult)
+    keep = gate_mask(dx, nmad_mult, gate) & gate_mask(dy, nmad_mult, gate)
     r = np.hypot(dx[keep], dy[keep])
     return float(np.percentile(r, 90)) if r.size else float("nan")
 
 
-def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
+def error_report_3d(de, dn, du, nmad_mult: float = 3.0, gate: str = "nmad_median") -> dict:
     """Three-axis accuracy report from per-point error vectors (product minus
     reference, meters, in a local E/N/U frame).
 
@@ -321,11 +371,14 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
     ``ce90_empirical``, ``ce95_empirical``, ``ce90_about_median`` (gated rows;
     medians from all ``n`` rows), and ``rmse_r_robust``, ``q632_r``,
     ``median_e``, ``median_n``, ``nmad_e``, ``nmad_n`` (all ``n`` rows).
-    ``combined`` is unchanged and stays the block to use when horizontal and vertical numbers must
+    ``combined`` is not affected by this block and stays the block to use when horizontal and vertical numbers must
     describe one point set.
 
     ``nmad_mult=np.inf`` disables every gate: per-axis and combined statistics
-    then use all rows finite in the respective axes.
+    then use all rows finite in the respective axes. ``gate`` names the gate
+    every block applies (:func:`gate_mask`; default ``"nmad_median"``), with
+    the row selections described above. ``combined`` and ``horizontal``
+    return the name in ``gate``; the per-axis blocks stay all-numeric.
 
     Logs a warning when ``combined.n_used`` — the rows left after the joint
     gate, the sample every combined statistic is computed on — is below
@@ -344,15 +397,17 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
             "error_report_3d expects three 1-D arrays of equal length, got shapes "
             f"{de.shape}, {dn.shape}, {du.shape}"
         )
-    axes = {k: error_report(v, nmad_mult=nmad_mult) for k, v in (("e", de), ("n", dn), ("u", du))}
+    axes = {k: error_report(v, nmad_mult=nmad_mult, gate=gate)
+            for k, v in (("e", de), ("n", dn), ("u", du))}
 
     fin = np.isfinite(de) & np.isfinite(dn) & np.isfinite(du)
     # each axis gated on its own finite values (== the per-axis report's gate)
-    keep = robust_mask(de, nmad_mult) & robust_mask(dn, nmad_mult) & robust_mask(du, nmad_mult)
+    keep = (gate_mask(de, nmad_mult, gate) & gate_mask(dn, nmad_mult, gate)
+            & gate_mask(du, nmad_mult, gate))
     e, n, u = de[keep], dn[keep], du[keep]
     nan = float("nan")
     combined = dict(
-        n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
+        gate=gate, n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, bias_3d=nan, rmse_r=nan, rmse_3d=nan,
         ce90_empirical=nan, ce95_empirical=nan, ce90_formula=nan, ce95_formula=nan,
         ce_form=None,
@@ -412,11 +467,11 @@ def error_report_3d(de, dn, du, nmad_mult: float = 3.0) -> dict:
             le90_about_median=float(np.percentile(np.abs(u - mu), 90)),
         )
     axes["combined"] = combined
-    axes["horizontal"] = _horizontal_report(de, dn, nmad_mult)
+    axes["horizontal"] = _horizontal_report(de, dn, nmad_mult, gate)
     return axes
 
 
-def _horizontal_report(de, dn, nmad_mult: float) -> dict:
+def _horizontal_report(de, dn, nmad_mult: float, gate: str = "nmad_median") -> dict:
     """Horizontal block of :func:`error_report_3d`: rows finite in E and N,
     each axis gate computed on those rows (the row selection of :func:`ce90`)."""
     nan = float("nan")
@@ -424,10 +479,10 @@ def _horizontal_report(de, dn, nmad_mult: float) -> dict:
     # gates computed on the rows finite in BOTH axes, exactly as ce90() does: a row
     # with E but no N is not part of a horizontal statement and must not set its gate
     ef, nf = de[fin], dn[fin]
-    keep = robust_mask(ef, nmad_mult) & robust_mask(nf, nmad_mult)
+    keep = gate_mask(ef, nmad_mult, gate) & gate_mask(nf, nmad_mult, gate)
     e, n = ef[keep], nf[keep]
     out = dict(
-        n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
+        gate=gate, n=int(fin.sum()), n_used=int(e.size), n_outliers=int(fin.sum() - e.size),
         bias_2d=nan, rmse_r=nan, ce90_empirical=nan, ce95_empirical=nan,
         rmse_r_robust=nan, q632_r=nan, ce90_about_median=nan,
         median_e=nan, median_n=nan, nmad_e=nan, nmad_n=nan,
@@ -456,7 +511,8 @@ def _horizontal_report(de, dn, nmad_mult: float) -> dict:
 # is (display name, kind); kind is "count" (integer, no unit), "signed" (a length
 # that can be negative, printed with its sign) or "length". Definitions and the
 # rules on which name may be used for which value: docs/accuracy_conventions.md.
-STAT_LABELS = {
+# The string flags ``gate`` and ``ce_form`` are not statistics and have no row.
+STAT_LABELS = MappingProxyType({
     "n": ("n", "count"),
     "n_used": ("n used", "count"),
     "n_outliers": ("n outliers", "count"),
@@ -493,38 +549,94 @@ STAT_LABELS = {
     "nmad_e": ("NMAD dE", "length"),
     "nmad_n": ("NMAD dN", "length"),
     "nmad_u": ("NMAD dU", "length"),
-}
+})
+
+# Keys whose value depends on the outlier gate (computed on the rows that pass
+# it). Every other key uses all finite rows of its block.
+GATED_STATS = frozenset({
+    "n_used", "n_outliers", "mean", "std", "rmse", "le90", "le95", "le90_about_median",
+    "bias_2d", "bias_3d", "rmse_r", "rmse_3d", "ce90_empirical", "ce95_empirical",
+    "ce90_formula", "ce95_formula", "le90_empirical", "le95_empirical", "le90_formula",
+    "le95_formula", "ce90_about_median",
+})
+
+BLOCK_LABELS = MappingProxyType({
+    "e": "dE", "n": "dN", "u": "dU", "combined": "combined", "horizontal": "horizontal",
+})
 
 
-def stat_label(key: str) -> str:
+def gate_label(gate: str = "nmad_median", mult: float = 3.0) -> str:
+    """Display name of an outlier gate: ``"3*NMAD gate about the median"``,
+    ``"3*std gate about zero"`` or ``"no gate"`` (also for ``mult=np.inf``)."""
+    if gate not in GATES:
+        raise ValueError(f"gate must be one of {GATES}, got {gate!r}")
+    mult = _check_nmad_mult(mult)
+    if gate == "none" or not np.isfinite(mult):
+        return "no gate"
+    scale = "NMAD gate about the median" if gate == "nmad_median" else "std gate about zero"
+    return f"{mult:g}*{scale}"
+
+
+def stat_label(key: str, block: str | None = None, gate: str | None = None,
+               nmad_mult: float = 3.0) -> str:
     """Display name of an :func:`error_report` / :func:`error_report_3d` key.
+
+    A name alone does not say which block a value came from or which gate was
+    applied, and the same key holds different values in the ``combined`` and
+    ``horizontal`` blocks and under different gates. ``block`` (``"e"``,
+    ``"n"``, ``"u"``, ``"combined"``, ``"horizontal"``) prefixes the block;
+    ``gate`` (the report's ``gate`` value, with the ``nmad_mult`` it was called
+    with) appends the gate to the keys that depend on it:
+    ``stat_label("rmse", block="u", gate="std_zero")`` gives
+    ``"dU RMSE (3*std gate about zero)"``. Keys that use all rows
+    (``median``, ``rmse_robust``, ...) never get a gate suffix.
 
     Raises ``KeyError`` for a key with no row in ``STAT_LABELS``: a statistic
     this module does not define has no name here, and guessing one is how an
     about-median CE90 gets printed as "CE90".
     """
     try:
-        return STAT_LABELS[key][0]
+        name = STAT_LABELS[key][0]
     except KeyError:
         raise KeyError(f"{key!r} is not a statistic of groundcontrol.accuracy "
                        "(see STAT_LABELS)") from None
+    if block is not None:
+        if block not in BLOCK_LABELS:
+            raise ValueError(f"block must be one of {tuple(BLOCK_LABELS)}, got {block!r}")
+        name = f"{BLOCK_LABELS[block]} {name}"
+    if gate is not None:
+        suffix = gate_label(gate, nmad_mult)  # validates the gate name for every key
+        if key in GATED_STATS:
+            name = f"{name} ({suffix})"
+    return name
 
 
-def format_stat(key: str, value, unit: str = "m", decimals: int = 2, label: bool = True) -> str:
+def format_stat(key: str, value, unit: str = "m", decimals: int = 2, label: bool = True,
+                block: str | None = None, gate: str | None = None,
+                nmad_mult: float = 3.0) -> str:
     """One statistic as text: ``format_stat("rmse_robust", 0.1523)`` gives
     ``"robust RMSE 0.15 m"``.
 
-    Counts print as integers without a unit; medians and the mean print with
-    their sign; a non-finite value prints as ``n/a``. ``unit`` is appended as
-    given (the reports do not know the unit of their input). ``label=False``
-    returns the value and unit alone, for table cells under a
+    Counts print as integers without a unit (a non-integer count raises
+    ``ValueError``); medians and the mean print with their sign; ``None`` and
+    NaN print as ``n/a`` and an infinite value as ``inf``. ``unit`` is
+    appended as given (the reports do not know the unit of their input).
+    ``block``, ``gate`` and ``nmad_mult`` go to :func:`stat_label`.
+    ``label=False`` returns the value and unit alone, for table cells under a
     :func:`stat_label` header.
     """
-    name, kind = stat_label(key), STAT_LABELS[key][1]
-    if value is None or not np.isfinite(value):
+    name = stat_label(key, block=block, gate=gate, nmad_mult=nmad_mult)
+    kind = STAT_LABELS[key][1]
+    v = float("nan") if value is None else float(value)
+    if np.isnan(v):
         text = "n/a"
     elif kind == "count":
-        text = f"{int(value)}"
+        if v != int(v):
+            raise ValueError(f"{key} is a count, got {value!r}")
+        text = f"{int(v)}"
     else:
-        text = f"{value:{'+' if kind == 'signed' else ''}.{decimals}f} {unit}".rstrip()
+        num = f"{v:{'+' if kind == 'signed' else ''}.{decimals}f}"
+        if float(num) == 0:  # no "-0.00"
+            num = f"{0.0:{'+' if kind == 'signed' else ''}.{decimals}f}"
+        text = f"{num} {unit}".rstrip()
     return f"{name} {text}" if label else text

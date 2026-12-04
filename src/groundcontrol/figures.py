@@ -2511,8 +2511,10 @@ def stats_table(entries, flagged=frozenset()):
     ``[(label, values, color), ...]``; returns monospace-aligned
     ``[(text, color, bold), ...]`` — one gray header naming statistic +
     unit, one class-colored row per segment, n FIRST then the robust
-    pair then the ASPRS Ed.2 parametric set (error_report's 3*NMAD
-    gate). Two decimals: the transform budget is cm-scale, mm digits
+    set (median, NMAD, robust RMSE = sqrt(median^2 + NMAD^2)) then the
+    ASPRS Ed.2 parametric set. Both sets use ALL finite values (owner
+    2026-12-03: no gated parametric statistics); ``flag`` counts the
+    values beyond 3*NMAD of the median, which are NOT removed. Two decimals: the transform budget is cm-scale, mm digits
     were noise. Render these with a MONOSPACE font."""
     from .accuracy import error_report
 
@@ -2548,17 +2550,17 @@ def stats_table(entries, flagged=frozenset()):
     # fixed 20 read as a gulf once NVA/VVA shortened to codes); 22 leaves
     # room for the dagger on a full-width base label
     w = min(22, max((len(s) for _, s, _, _ in resolved), default=8))
-    out = defs + [(f"{'':{w}s}{'n':>5} {'med(m)':>7} {'NMAD(m)':>7} "
+    out = defs + [(f"{'':{w}s}{'n':>5} {'med(m)':>7} {'NMAD(m)':>7} {'rRMSE(m)':>8} "
                    f"{'mean(m)':>7} {'σ(m)':>6} {'RMSE(m)':>7} "
-                   f"{'LE90(m)':>7} {'out':>4}", _MUT, False)]
+                   f"{'LE90(m)':>7} {'flag':>4}", _MUT, False)]
     for label, short, values, color in resolved:
         er = error_report(values)
         med_cell = f(er['median'], True) + ("*" if label in flagged else "")
         out.append((
             f"{short[:w]:{w}s}{er['n']:>5d} {med_cell:>7} "
-            f"{f(er['nmad']):>7} {f(er['mean'], True):>7} "
+            f"{f(er['nmad']):>7} {f(er['rmse_robust']):>8} {f(er['mean'], True):>7} "
             f"{f(er['std']):>6} {f(er['rmse']):>7} {f(er['le90']):>7} "
-            f"{(er['n_outliers'] or ''):>4}", color, False))
+            f"{(er['n_flagged'] or ''):>4}", color, False))
     return out
 
 

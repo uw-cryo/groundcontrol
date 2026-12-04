@@ -113,15 +113,20 @@ USGS Lidar Base Specification 2022 rev. A + LBS Online · ScienceBase 67075e6bd3
 Dual-track reporting on every standard figure and stats table, so both the robust-stats and
 the cal/val communities see the numbers they expect:
 
-1. **Robust pair over ALL finite residuals**: median + NMAD (`accuracy.med_nmad`). Our
-   internal workhorse; unfamiliar to much of the accuracy community, so never alone.
-2. **Parametric set after a 3·NMAD outlier gate** (`accuracy.error_report`): mean error
+1. **Robust set over ALL finite residuals**: median, NMAD (`accuracy.med_nmad`) and the
+   robust RMSE, sqrt(median² + NMAD²) (defined below). This is the set we display most of
+   the time. It is unfamiliar to much of the accuracy community, so never alone.
+2. **Parametric set over ALL finite residuals** (`accuracy.error_report`): mean error
    (bias), std (1σ, ddof=1), **RMSE** — the sole accuracy measure of ASPRS Positional
    Accuracy Standards Edition 2 (2023), which dropped the 95%-confidence multipliers and the
    VVA 95th-percentile pass/fail and requires the mean error reported separately — plus
-   empirical **LE90/LE95** (|error| percentiles) for NGA-style audiences, and `n_outliers`
-   removed by the gate (ASPRS Ed.2 asks that >3·RMSE checkpoints be investigated, our gate is
-   the robust analogue). Horizontal picks use `accuracy.ce90`.
+   empirical **LE90/LE95** (|error| percentiles) for NGA-style audiences. No outlier is
+   removed by default (since 2026-12-03; before that this set was computed after a 3·NMAD
+   gate). `n_flagged` counts the residuals beyond 3·NMAD of the median: ASPRS Ed. 2 asks
+   that checkpoints over 3 × the target RMSE be investigated, not discarded, and this count
+   is the robust analogue. A gate before the parametric statistics is an option that must be
+   asked for by name (see "RMSE with and without outlier removal"). Horizontal picks use
+   `accuracy.ce90`.
 3. **Stated 3D transform budget** (`xform_acc_m`, PROJ per-operation accuracy of the applied
    chain; NaN = unknown, never fake zero) rides along in tables and as a figure footer so
    observed biases can be partitioned against transformation/datum uncertainty.
@@ -136,18 +141,19 @@ the cal/val communities see the numbers they expect:
 
 RMSE is the accuracy measure of ASPRS Positional Accuracy Standards Edition 2, and it stays the
 headline number of the parametric track. RMSE is also sensitive to a few large errors, so the
-standard asks that discrepancies over three times the target RMSE be investigated as blunders,
-and our parametric track applies a 3·NMAD gate first. That gate is our convention and not an
-ASPRS procedure: the standard does not accept "over 3σ" as a reason to discard a checkpoint, so
-`n_outliers` is always reported with the gated numbers. `accuracy.error_report` and
+standard asks that discrepancies over three times the target RMSE be investigated as blunders.
+The standard does not accept "over 3σ" as a reason to discard a checkpoint, so the parametric
+track removes nothing by default and reports the count beyond 3·NMAD in `n_flagged`. An
+optional 3·NMAD gate is our convention and not an ASPRS procedure, and `n_outliers` is always
+reported with gated numbers. `accuracy.error_report` and
 `accuracy.error_report_3d` also return values that need no gate. They use every finite row of
 the block they are in (table below) and do not change with `nmad_mult`.
 
 - `rmse_robust` = sqrt(median² + NMAD²). RMSE² equals mean² plus the variance, and this replaces
   the mean by the median and the standard deviation by NMAD. For a large sample of normally
   distributed errors, biased or not, it estimates the ungated RMSE. For a large sample of normal
-  errors the gated `rmse` is about 1.3 % below the ungated RMSE at zero mean, and less with a
-  bias, because the gate truncates the tails. In a small sample the gated `rmse` is lower
+  errors an `rmse` gated at 3·NMAD is about 1.3 % below the ungated RMSE at zero mean, and less
+  with a bias, because the gate truncates the tails. In a small sample the gated `rmse` is lower
   still: at 31 points it is on average about 3 % below the ungated RMSE and about 2 % below
   the `rmse_robust` of the same sample. When NMAD is 0, which happens when more than half the residuals are identical
   (quantized heights), it reduces to |median| and understates the error. Check the NMAD of the
@@ -176,7 +182,7 @@ Which rows each number uses, so that `n` can be stated beside it:
 | statistic | rows |
 |---|---|
 | per-axis `median`, `nmad`, `rmse_robust`, `q683_abs`, `q95_abs` | all finite values of that axis (`n`) |
-| per-axis `mean`, `std`, `rmse`, `le90`, `le95` | values passing that axis's gate (`n_used`) |
+| per-axis `mean`, `std`, `rmse`, `le90`, `le95` | values passing that axis's gate (`n_used`); all finite values when no gate is asked for, as in every "gated" row below |
 | `combined` gated keys (`rmse_r`, `rmse_3d`, `ce90_empirical`, `le90_empirical`, ...) | rows passing all three per-axis gates (`combined.n_used`) |
 | `combined` robust keys (`rmse_r_robust`, `rmse_3d_robust`, `q632_r`) | rows finite in all three axes (`combined.n`) |
 | `horizontal` gated keys (`rmse_r`, `ce90_empirical`, `ce95_empirical`, `bias_2d`) | rows finite in E and N that pass the E and N gates, each gate computed on those rows (`horizontal.n_used`) |
@@ -220,20 +226,28 @@ whenever the errors have outliers. All of them are kept, each under its own name
 
 | `gate` | rows kept | use |
 |---|---|---|
-| `"none"` | every finite value (the same as `nmad_mult=np.inf`) | the RMSE of an ASPRS-style accuracy statement |
-| `"nmad_median"` (default) | \|x − median\| ≤ `nmad_mult` · NMAD | the parametric track of this package |
+| `"none"` (default) | every finite value | the parametric track of this package; the RMSE of an ASPRS-style accuracy statement |
+| `"nmad_median"` | \|x − median\| ≤ `nmad_mult` · NMAD (3 unless given) | an optional filter before the parametric statistics |
 | `"std_zero"` | \|x\| ≤ `nmad_mult` · std, one pass, std about the mean, cutoff centered on zero | a blunder filter used by some figures, for errors with little bias |
 
-`nmad_mult` is the multiplier of the gate that is named. Outliers inflate the standard
-deviation, so on unbiased errors the `"std_zero"` gate removes fewer values than the default
-gate. A bias does not widen its cutoff, because the standard deviation is taken about the mean
+`nmad_mult` is the multiplier of the gate that is named. Passing `nmad_mult` without `gate`
+selects the `"nmad_median"` gate with that multiplier, which is what the argument meant
+before `gate` existed, so older calls that pass it return what they always returned
+(`nmad_mult=np.inf` is ungated). A call with neither argument used to apply the 3·NMAD gate
+and now applies none. Every report returns `n_flagged`, the number of values the
+`"nmad_median"` gate would remove, whether or not a gate is applied.
+
+Outliers inflate the standard deviation, so on unbiased errors the `"std_zero"` gate removes
+fewer values than the `"nmad_median"` gate. A bias does not widen its cutoff, because the standard deviation is taken about the mean
 while the cutoff is centered on zero. The gate then removes good values: for normal errors
-with a bias of 3 standard deviations it removes about half of them, and with a bias above
-`nmad_mult` standard deviations it removes all of them and the gated statistics are NaN. Do
+with a bias of `nmad_mult` standard deviations it removes about half of them, and the share
+grows with the bias (for a multiplier of 3, about 84 % at 4 and 98 % at 5 standard
+deviations). When every value lies beyond the cutoff it removes all of them and the gated
+statistics are NaN. Do
 not use it on errors with a bias that is large beside their spread, such as elevation
 differences before co-registration. ASPRS Ed. 2 (Appendix C.9) does not accept "over 3σ" as a
-reason to discard a checkpoint, so an ASPRS-style statement uses `gate="none"`. `rmse_robust`
-uses no gate and does not change with `gate`. For the vertical errors of one set of 113 surveyed
+reason to discard a checkpoint, so an ASPRS-style statement uses the default, no gate.
+`rmse_robust` uses no gate and does not change with `gate`. For the vertical errors of one set of 113 surveyed
 checkpoints, the four values were 0.359 m with no gate, 0.243 m after the 3·std gate (107
 kept), 0.133 m after the 3·NMAD gate (88 kept) and 0.130 m for the robust RMSE. Report the
 ungated RMSE and the count kept beside any gated value. The `combined` and `horizontal`
@@ -255,7 +269,8 @@ the `combined` and `horizontal` blocks, and under different gates. Both function
 `block=` and `gate=` (with `nmad_mult=`) and add them to the name:
 `stat_label("rmse", block="u", gate="std_zero")` gives "dU RMSE (3*std gate about zero)".
 The gate is added only to the keys in `accuracy.GATED_STATS`, the values computed on the
-gated rows. Pass both whenever values from more than one block or gate appear together.
+rows that pass the gate. Pass both whenever values from more than one block or gate appear
+together.
 
 TODO next round: `epoch_acc_m` from the stage-2 propagate_epoch tiers (MIDAS σ·Δt / field
 quality / PMM bound), kept separate from the fail-loud `epoch_residual_m` (unmodeled motion).

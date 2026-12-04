@@ -258,12 +258,12 @@ def test_error_report_3d_warning_counts_post_gate_rows(caplog):
     de, dn, du = base.copy(), base.copy(), base.copy()
     du[0] = 50.0
     with caplog.at_level(logging.WARNING, logger="groundcontrol.accuracy"):
-        c = accuracy.error_report_3d(de, dn, du)["combined"]
+        c = accuracy.error_report_3d(de, dn, du, gate="nmad_median")["combined"]
     assert c["n"] == 30 and c["n_used"] == 29
     assert "29 joint checkpoints after the outlier gate" in caplog.text
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="groundcontrol.accuracy"):
-        c = accuracy.error_report_3d(base, base, base)["combined"]
+        c = accuracy.error_report_3d(base, base, base, gate="nmad_median")["combined"]
     assert c["n"] == 30 and c["n_used"] == 30 and "below the ASPRS" not in caplog.text
 
 
@@ -282,7 +282,7 @@ def test_error_report_3d_joint_gate_uses_one_point_set():
     de, dn = rng.normal(0, 0.1, 50), rng.normal(0, 0.1, 50)
     du = rng.normal(0, 0.1, 50)
     du[7] = 50.0
-    rep = accuracy.error_report_3d(de, dn, du)
+    rep = accuracy.error_report_3d(de, dn, du, gate="nmad_median")
     assert rep["u"]["n_outliers"] == 1 and rep["e"]["n_outliers"] == 0
     c = rep["combined"]
     assert c["n_used"] == 49 and c["n_outliers"] == 1
@@ -375,7 +375,7 @@ def test_nmad_mult_inf_disables_gate_everywhere():
     """np.inf is the documented no-gate spelling (geocalval's ungated "raw" row);
     v0.2.1 refused it, which was a regression from v0.2.0."""
     v = np.array([0.0, 0.1, -0.1, 0.2, 50.0])  # 50 is a 3-NMAD outlier
-    gated = accuracy.error_report(v)
+    gated = accuracy.error_report(v, gate="nmad_median")
     raw = accuracy.error_report(v, nmad_mult=np.inf)
     assert gated["n_outliers"] == 1 and raw["n_outliers"] == 0 and raw["n_used"] == 5
     assert raw["rmse"] == pytest.approx(np.sqrt((v ** 2).mean()))
@@ -459,22 +459,22 @@ def test_error_report_3d_horizontal_block_ignores_u():
     e, n, u = rng.normal(0.2, 1.0, N), rng.normal(-0.1, 1.0, N), rng.normal(0, 0.3, N)
     u[:400] = 50.0       # U outliers
     u[400:500] = np.nan  # missing U
-    rep = accuracy.error_report_3d(e, n, u)
+    rep = accuracy.error_report_3d(e, n, u, gate="nmad_median")
     c, h = rep["combined"], rep["horizontal"]
-    assert set(h) == {"gate", "gate_mult", "n", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
+    assert set(h) == {"gate", "gate_mult", "n", "n_flagged", "n_used", "n_outliers", "bias_2d", "rmse_r", "ce90_empirical",
                       "ce95_empirical", "rmse_r_robust", "q632_r", "ce90_about_median",
                       "median_e", "median_n", "nmad_e", "nmad_n"}
     assert h["n"] == N and c["n"] == N - 100
     assert h["n_used"] - c["n_used"] > 350  # the joint gate drops the U-outlier rows
     # same rows as the standalone ce90 (E/N-only gate)
-    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n), rel=1e-12)
+    assert h["ce90_empirical"] == pytest.approx(accuracy.ce90(e, n, gate="nmad_median"), rel=1e-12)
     keep = accuracy.robust_mask(e) & accuracy.robust_mask(n)
     assert h["n_used"] == int(keep.sum())
     assert h["rmse_r"] == pytest.approx(
         np.hypot(np.sqrt((e[keep] ** 2).mean()), np.sqrt((n[keep] ** 2).mean())), rel=1e-12)
     assert h["rmse_r_robust"] == pytest.approx(
-        np.hypot(accuracy.error_report(e)["rmse_robust"],
-                 accuracy.error_report(n)["rmse_robust"]), rel=1e-12)
+        np.hypot(accuracy.error_report(e, gate="nmad_median")["rmse_robust"],
+                 accuracy.error_report(n, gate="nmad_median")["rmse_robust"]), rel=1e-12)
     # with complete, U-clean input the two blocks agree
     rep2 = accuracy.error_report_3d(e, n, np.zeros(N))
     for k in set(rep2["horizontal"]) - {"gate", "gate_mult"}:
@@ -563,7 +563,7 @@ def test_about_median_keys_hand_computed():
     assert rep["combined"]["le90_about_median"] == pytest.approx(np.percentile(np.abs(u), 90))
     assert rep["e"]["le90_about_median"] == pytest.approx(want_r)
     # gated: the 10.0 row is rejected, the median (2.0, from all finite rows) stays
-    g = accuracy.error_report_3d(e, n, u)
+    g = accuracy.error_report_3d(e, n, u, gate="nmad_median")
     assert g["horizontal"]["n_used"] == 4
     assert g["horizontal"]["ce90_about_median"] == pytest.approx(
         np.percentile(np.abs(e[:4] - 2.0), 90))
@@ -590,7 +590,7 @@ def test_about_median_keys_use_the_block_rows_and_expose_their_medians():
     n[380:] = np.nan          # horizontal loses these, the E report keeps them
     u[380:] += 5.0            # ... and so does the U report: its median is not the block's
     e[200], u[201] = 40.0, 40.0   # one E outlier, one U outlier (both gated)
-    rep = accuracy.error_report_3d(e, n, u)
+    rep = accuracy.error_report_3d(e, n, u, gate="nmad_median")
     c, h = rep["combined"], rep["horizontal"]
 
     fc = np.isfinite(e) & np.isfinite(n) & np.isfinite(u)
@@ -687,7 +687,7 @@ def test_every_report_key_has_a_display_name():
 def test_stat_labels_are_pinned():
     """Every display name and kind, literally: a swap or a lost sign fails."""
     names = {
-        "n": "n", "n_used": "n used", "n_outliers": "n outliers",
+        "n": "n", "n_used": "n used", "n_outliers": "n outliers", "n_flagged": "n flagged",
         "median": "median", "nmad": "NMAD", "mean": "mean", "std": "std", "rmse": "RMSE",
         "le90": "LE90", "le95": "LE95", "rmse_robust": "robust RMSE",
         "q683_abs": "68.3% quantile of |error|", "q95_abs": "95% quantile of |error|",
@@ -706,7 +706,8 @@ def test_stat_labels_are_pinned():
     }
     assert {k: v[0] for k, v in accuracy.STAT_LABELS.items()} == names
     kinds = {k: v[1] for k, v in accuracy.STAT_LABELS.items()}
-    assert {k for k, v in kinds.items() if v == "count"} == {"n", "n_used", "n_outliers"}
+    assert {k for k, v in kinds.items() if v == "count"} == {
+        "n", "n_used", "n_outliers", "n_flagged"}
     assert {k for k, v in kinds.items() if v == "signed"} == {
         "median", "mean", "median_e", "median_n", "median_u"}
     assert set(kinds.values()) == {"count", "signed", "length"}
@@ -778,15 +779,20 @@ def _rmse_3std_about_zero(a):
 def test_named_gates_give_the_three_rmse_variants():
     rng = np.random.default_rng(4)
     a = np.r_[rng.normal(0.4, 1.0, 400), rng.normal(0, 12, 40), [np.nan, np.inf]]
-    d = accuracy.error_report(a)
-    assert d == accuracy.error_report(a, gate="nmad_median")
+    d = accuracy.error_report(a, gate="nmad_median")
+    # nmad_mult alone is the old spelling of this gate; no argument is no gate
+    assert d == accuracy.error_report(a, nmad_mult=3.0)
+    assert accuracy.error_report(a) == accuracy.error_report(a, gate="none")
     assert all(isinstance(v, (int, float)) for v in d.values())  # no string keys here
     none, std0 = accuracy.error_report(a, gate="none"), accuracy.error_report(a, gate="std_zero")
     fin = a[np.isfinite(a)]
     assert none["n_used"] == none["n"] == 440
     assert none["rmse"] == float(np.sqrt((fin ** 2).mean()))
     raw = accuracy.error_report(a, nmad_mult=np.inf)
-    assert none == raw
+    # the old ungated spelling: same statistics; an infinite multiplier flags nothing
+    assert {k: v for k, v in none.items() if k != "n_flagged"} == {
+        k: v for k, v in raw.items() if k != "n_flagged"}
+    assert (none["n_flagged"], raw["n_flagged"]) == (d["n_outliers"], 0)
     want, kept = _rmse_3std_about_zero(a)
     assert (std0["rmse"], std0["n_used"]) == (want, kept)
     # three different answers, ordered as the gates tighten; robust keys do not move
@@ -841,6 +847,8 @@ def test_error_report_3d_applies_the_named_gate_in_every_block(gate):
     kh = accuracy.gate_mask(e[fh], gate=gate) & accuracy.gate_mask(n[fh], gate=gate)
     assert h["n_used"] == int(kh.sum())
     if gate == "nmad_median":
+        assert rep == accuracy.error_report_3d(e, n, u, nmad_mult=3.0)
+    if gate == "none":
         assert rep == accuracy.error_report_3d(e, n, u)
 
 
@@ -900,3 +908,43 @@ def test_horizontal_block_gates_on_rows_finite_in_both_axes_for_every_gate(gate)
     else:
         assert not kh[95:].any() and 90 <= h["n_used"] <= 95
         assert int(own.sum()) != h["n_used"]
+
+
+def test_default_is_no_gate_and_flags_instead_of_removing():
+    """No argument: the parametric set uses every finite value; the values the
+    3*NMAD gate would remove are counted in n_flagged, not removed."""
+    rng = np.random.default_rng(12)
+    a = np.r_[rng.normal(0.2, 1.0, 300), [25.0, -40.0, 60.0], [np.nan]]
+    fin = a[np.isfinite(a)]
+    r = accuracy.error_report(a)
+    assert (r["n"], r["n_used"], r["n_outliers"]) == (303, 303, 0)
+    assert r["rmse"] == float(np.sqrt((fin ** 2).mean()))
+    assert r["mean"] == float(fin.mean()) and r["std"] == float(fin.std(ddof=1))
+    assert r["le90"] == float(np.percentile(np.abs(fin), 90))
+    gated = accuracy.error_report(a, gate="nmad_median")
+    assert r["n_flagged"] == gated["n_outliers"] == gated["n_flagged"] >= 3
+    assert gated["rmse"] < 1.2 < r["rmse"]
+    # the flag multiplier follows nmad_mult under any gate
+    assert accuracy.error_report(a, nmad_mult=2.0, gate="none")["n_flagged"] == (
+        accuracy.error_report(a, nmad_mult=2.0)["n_outliers"]) > r["n_flagged"]
+    assert accuracy.ce90(a, a) == accuracy.ce90(a, a, gate="none") == float(
+        np.percentile(np.hypot(fin, fin), 90))
+
+    rep = accuracy.error_report_3d(a, a[::-1], a)
+    old = accuracy.error_report_3d(a, a[::-1], a, nmad_mult=3.0)
+    for blk in ("combined", "horizontal"):
+        assert rep[blk]["gate"] == "none" and rep[blk]["gate_mult"] == 3.0
+        assert rep[blk]["n_used"] == rep[blk]["n"] and rep[blk]["n_outliers"] == 0
+        assert rep[blk]["n_flagged"] == old[blk]["n_outliers"] == old[blk]["n_flagged"] > 0
+        assert old[blk]["gate"] == "nmad_median"
+    inf = accuracy.error_report_3d(a, a[::-1], a, nmad_mult=np.inf)
+    assert inf["combined"]["gate_mult"] == inf["horizontal"]["gate_mult"] == np.inf
+    assert inf["combined"]["n_flagged"] == 0
+    for blk in rep:
+        for k in set(rep[blk]) - {"gate", "gate_mult", "n_flagged"}:
+            x, y = rep[blk][k], inf[blk][k]
+            assert x == y or (np.isnan(x) and np.isnan(y)), (blk, k)
+    with pytest.raises(ValueError, match="gate"):
+        accuracy.error_report(a, gate="default")
+    with pytest.raises(ValueError, match="nmad_mult"):
+        accuracy.error_report(a, nmad_mult=0)

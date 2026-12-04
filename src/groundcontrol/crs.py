@@ -253,30 +253,34 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
         (EPSG:4326). ``pyproj.aoi.AreaOfInterest`` takes degrees — never pass
         projected bounds (crs_implementation §2). Per plan B7: use the bounds
         of the datum *subset* being transformed.
-    require_operation : optional str or sequence of str. Operation names that
-        must ALL be legs of the selected operation, e.g. ``("ITRF2014 to
-        ITRF96 (2)", "ITRF96 to NZGD2000 (7)")``. Use it where PROJ offers
-        several non-ballpark routes that differ by more than the work can
-        tolerate: without it the top-ranked candidate is returned, and that
-        ranking can rest on a few millimeters of stated accuracy and can
-        change with the PROJ database. Exactly one available candidate must
-        match; it is returned even when PROJ ranks another first. Zero or
-        several matches raise :class:`RequiredOperationError` listing the
-        candidates (and any matching operation that is unavailable for a
-        missing grid). Default ``None``: selection is unchanged.
+    require_operation : optional str or sequence of str. Names of operations
+        that the selected route must contain, for example ``("ITRF2014 to
+        ITRF96 (2)", "ITRF96 to NZGD2000 (7)")``. Without it, the function
+        returns the first available route in PROJ's order. Where PROJ offers
+        several routes whose stated accuracies differ by a few millimeters,
+        that order can change with the PROJ database, and the result changes
+        with it. With it, exactly one available route must contain every
+        name, and that route is returned even when PROJ ranks another first.
+        If no route matches, or more than one does,
+        :class:`RequiredOperationError` is raised. Its message lists the
+        available routes and, when none matches, each matching route that is
+        unavailable because a grid is missing. Default ``None``: the
+        selection is unchanged.
 
-        Matching is exact and case-sensitive per leg of ``.description``
-        (legs are joined by ``" + "``): write each name as it appears there,
-        including a leading ``"Inverse of "``. A fragment of a name does not
-        match. Legs you do not name are NOT excluded, so a match may carry
-        further steps: check ``.accuracy`` and ``.description`` of the result,
-        or pass the complete description as the single name to pin the whole
-        route. Names belong to an EPSG database release (operations are
-        renamed between releases, and pyproj versions decorate descriptions
-        differently), so a pin written against one PROJ can raise on another;
-        that is the intended loud outcome, and leg names survive more
-        releases than a full description. Only this function takes the
-        keyword; :func:`transform_points` and the assess path do not forward it.
+        A route's ``.description`` joins its operations with ``" + "``.
+        Write each name in full as it appears there, including a leading
+        ``"Inverse of "``. Matching is case-sensitive, and part of a name
+        does not match. Operations you do not name are not checked, so the
+        returned route may contain other steps: check its ``.accuracy`` and
+        ``.description``, or pass the full description as the only name to
+        fix the whole route. Operation names come from the EPSG database
+        that ships with PROJ, and EPSG renames operations between releases;
+        pyproj versions also add different text to descriptions. A name
+        written for one PROJ version can therefore match nothing in another,
+        and the function then raises rather than using a different route.
+        Single operation names change less often than full descriptions.
+        Only this function takes the keyword; :func:`transform_points` and
+        the assess path (``groundcontrol-assess``) do not.
 
     Returns a single-operation transformer from the ``TransformerGroup`` (its
     ``.definition``/``.accuracy`` are real — a multi-candidate ``from_crs``
@@ -340,6 +344,7 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
     if required:
         matches = [t for t in tg.transformers if _has_operations(t.description, required)]
         if len(matches) != 1:
+            blocked = [u for u in unavailable if _has_operations(u["name"], required)]
             diag = {
                 "source_crs": str(source_crs),
                 "target_crs": str(target_crs),
@@ -349,8 +354,8 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
                                for t in tg.transformers],
                 "matches": [t.description for t in matches],
                 "unavailable_operations": unavailable,
+                "unavailable_matches": blocked,
             }
-            blocked = [u for u in unavailable if _has_operations(u["name"], required)]
             if matches:
                 why = (f"{len(matches)} of {len(tg.transformers)} available candidates match; "
                        "name more of the route so that exactly one does")
@@ -363,7 +368,7 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
                     why += (f"; {len(blocked)} matching operation(s) are unavailable: "
                             + " || ".join(named)
                             + (f" || ... and {rest} more (all in "
-                               ".diagnostics['unavailable_operations'])" if rest else ""))
+                               ".diagnostics['unavailable_matches'])" if rest else ""))
             shown = [t.description for t in tg.transformers[:10]]
             more = len(tg.transformers) - len(shown)
             msg = (

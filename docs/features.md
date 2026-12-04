@@ -32,13 +32,7 @@ realizations per datum through NADCON5, validated against NGS NCAT to under 1 cm
 `get_transformer` refuses a WGS 84 ensemble against a realization until the realization is
 declared, because PROJ resolves that pair with a null operation of 2 m stated accuracy.
 
-When PROJ offers multiple transformations, `get_transformer` uses the first route, since PROJ
-sorts by how much overlap there is with the area of interest, and then by stated accuracy. For
-national frames with a deformation model, PROJ can offer several routes with nearly the same
-stated accuracy that give different results: in New Zealand, the correct route has a stated
-accuracy of 0.131 m, three others have 0.14 m, and those three give positions 0.17 m from the
-correct route at a test point. A PROJ update can change which route is ranked first, and
-`get_transformer` would then use a different route without raising an error.
+When PROJ offers more than one route between two CRSs, `get_transformer` uses the first route whose grids are available. PROJ sorts the routes by how much of the area of interest each one covers, then by stated accuracy, and puts routes whose grids are missing at the end. For national frames with a deformation model, PROJ can offer several routes with nearly the same stated accuracy that give different results: in New Zealand, the correct route has a stated accuracy of 0.131 m, three others have 0.14 m, and those three give positions 0.17 m from the correct route at a test point. A PROJ update can change which route is ranked first, and `get_transformer` would then use a different route without raising an error.
 
 `require_operation=` fixes the route. Give it the names of one or more operations in the route
 you want, each written in full as it appears in the route's `.description`, for example

@@ -64,10 +64,12 @@ __all__ = [
     "preflight_vertical_transform",
 ]
 
-#: 3DEP lidar sources are NAD83(2011), epoch-reduced to 2010.0, and the
-#: NAD83(2011)<->ITRF time-dependent Helmert is evaluated at its 2010.0
-#: reference epoch, so 3DEP-derived outputs in a dynamic frame are
-#: coordinates at epoch 2010.0 (docs/crs_implementation.md §1).
+#: 3DEP lidar sources are NAD83(2011), epoch-reduced to 2010.0, so
+#: 3DEP-derived outputs in a dynamic frame are coordinates at epoch 2010.0
+#: (docs/crs_implementation.md §1). With no coordinate epoch, PROJ evaluates
+#: a time-dependent Helmert at its reference epoch: 2010.0 for
+#: NAD83(2011)<->ITRF2014 and <->ITRF2020, but 1997.0 for
+#: NAD83(2011)<->ITRF2008, which the itrf2008 and wgs84_g1674 targets use.
 DEFAULT_COORDINATE_EPOCH = 2010.0
 
 #: WGS 84 (G2139) geographic 2D
@@ -204,11 +206,11 @@ def build_utm_itrf2020_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2008 (≡ WGS 84 (G1674) to ~cm; dynamic).
 
-    ⚠ Prefer this over the wgs84_g1674 target when coord_epoch is used:
-    with GDAL selecting the operation (no -ct), a WGS84-realization target
-    gets the NULL NAD83<->WGS84 tie HORIZONTALLY (~1.2-1.3 m CONUS error),
-    while the ITRF alias finds the direct time-dependent
-    ITRFxxxx<->NAD83(2011) Helmert (verified empirically, LV T2 2026-07-09).
+    With GDAL selecting the operation (no -ct), a point from NAD83(2011)
+    gets the same position on this target and on wgs84_g1674, to 0.1 mm,
+    with or without a coordinate epoch (gdaltransform, GDAL 3.13.3 /
+    PROJ 9.9.0, 2026-12-09). A Las Vegas test on 2026-07-09 (versions not
+    recorded) found a null NAD83<->WGS84 tie for the wgs84_g1674 target.
     """
     return build_utm_realization_3d(utm_epsg, ITRF2008_EPSG, "ITRF2008")
 
@@ -216,8 +218,8 @@ def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2014_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2014 (≡ WGS 84 (G2139) to ~cm; dynamic).
 
-    ⚠ Same GDAL null-tie caveat as :func:`build_utm_itrf2008_3d`: use this
-    instead of wgs84_g2139 whenever coord_epoch is passed.
+    Gives the same position as wgs84_g2139 to 0.1 mm; see
+    :func:`build_utm_itrf2008_3d`.
     """
     return build_utm_realization_3d(utm_epsg, ITRF2014_EPSG, "ITRF2014")
 
@@ -240,8 +242,9 @@ def is_wgs84_ensemble(crs) -> bool:
     ~2 m-ambiguity umbrella over Transit..G2296 that EPSG:326xx/327xx and
     EPSG:4326 carry. An ensemble is not a realization: transforms to it
     are member-agnostic (PROJ's best CONUS candidate routes through
-    NAD83(HARN) + a GEOID09-era grid at 1.14 m accuracy, measured
-    2026-08-30) and heights against it are ambiguous by construction."""
+    NAD83(HARN) + a GEOID99 grid (us_noaa_g1999u*.tif) at 1.14 m
+    accuracy, measured 2026-08-30) and heights against it are ambiguous
+    by construction."""
     crs = CRS.from_user_input(crs)
     d = crs.datum
     if d is None:
@@ -481,15 +484,18 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
     """Resolve ONE explicit PROJ pipeline with the target coordinate epoch
     baked in (``projinfo --t_epoch``), for enforcement via gdalwarp ``-ct``.
 
-    Operation AUTO-selection proved unstable across source datum declarations
-    (LV four-frame validation 2026-07-10): GDAL free selection with
-    ``-t_coord_epoch`` null-tied the horizontal Helmert for WGS84-realization
-    targets, and flipped to null horizontal for ITRF targets when the source
-    compound declared its true NAD83(2011) base. The only robust contract is
-    an explicit pipeline. projinfo emits the top-ranked operation with
-    ``+proj=set +v_4=<epoch>`` bookends, so the time-dependent Helmert is
-    evaluated at the requested epoch without 4D input — usable as a static
-    ``-ct`` string and recordable as provenance.
+    An explicit pipeline fixes the operation, so the result does not depend
+    on GDAL's own selection. A Las Vegas validation on 2026-07-10 (GDAL and
+    PROJ versions not recorded) found GDAL's selection with
+    ``-t_coord_epoch`` null-tying the horizontal Helmert for WGS84-realization
+    targets, and for ITRF targets when the source compound declared its
+    NAD83(2011) base. On GDAL 3.13.3 / PROJ 9.9.0 (2026-12-09), the same
+    sources (EPSG:26911+5703, EPSG:6340+5703) into G2139, G1674 and ITRF2014
+    UTM 11N targets get the Helmert with every combination of
+    ``-s_coord_epoch``/``-t_coord_epoch``. projinfo emits the top-ranked
+    operation with ``+proj=set +v_4=<epoch>`` bookends, so the
+    time-dependent Helmert is evaluated at the requested epoch without 4D
+    input — usable as a static ``-ct`` string and recordable as provenance.
 
     This is groundcontrol's only subprocess call: ``projinfo`` ships with
     PROJ builds (conda ``proj`` package; system PROJ). pip-wheel-only envs
@@ -560,10 +566,12 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
 
 
 def navd88_offset(lon: float, lat: float) -> float:
-    """Local NAVD88-to-NAD83(2011)-ellipsoidal offset N (meters, ~-18..-35 in
-    CONUS): the ellipsoidal height of the zero-orthometric surface. Used as
-    the expected signature of an already-ellipsoidal source in a vertical
-    datum check. Requires the geoid grid (verify with the preflight first).
+    """Local NAVD88-to-NAD83(2011)-ellipsoidal offset N (meters; -12.96 at
+    Leadville, CO, and -50.7 to +3.3 over the GEOID18 grid,
+    us_noaa_g2018u0.tif): the ellipsoidal height of the zero-orthometric
+    surface. Used as the expected signature of an already-ellipsoidal source
+    in a vertical datum check. Requires the geoid grid (verify with the
+    preflight first).
     """
     t = Transformer.from_crs("EPSG:6318+5703", "EPSG:6319", always_xy=True,
                              allow_ballpark=False)

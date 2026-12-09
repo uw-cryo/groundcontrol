@@ -325,8 +325,9 @@ VDATUM_PRESETS = {
 #: will replace NAVD88; PGC registration policies change per release);
 #: the note is printed at resolve time so the assumption is on the record.
 _PRESET_NOTES = {
-    "3dep": "NAVD88 orthometric as delivered (GEOID18-realized chain; the "
-            "NSRS 2022 modernization will change this) [as of 2026-08]",
+    "3dep": "NAVD88 orthometric as delivered (CONUS, GEOID18 in the "
+            "transform chain; Alaska, GEOID12B; the NSRS 2022 modernization "
+            "will change this) [as of 2026-08]",
     "cop30": "Copernicus GLO-30/90: EGM2008 heights, grid rebased to "
              "ITRF2014 [as of 2026-08]",
     "precision3d": "Vantor-stated WGS84 G1674 (= ITRF2008 @ 2005.0) "

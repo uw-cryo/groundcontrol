@@ -23,7 +23,7 @@ the preset does and does not claim).
 
 | `--vdatum` | resolves to | rationale |
 |---|---|---|
-| `3dep` | `EPSG:5703` | USGS 3DEP lidar as delivered: NAVD88 orthometric (CONUS; currently GEOID18-realized in the transform chain) |
+| `3dep` | `EPSG:5703` | USGS 3DEP lidar as delivered: NAVD88 orthometric (PROJ's transform chain currently uses GEOID18 in CONUS and GEOID12B in Alaska) |
 | `cop30` | `EPSG:3855:itrf2014` | Copernicus GLO-30/90: EGM2008 heights on an ensemble-labeled grid, rebased to ITRF2014 for the horizontal legs |
 | `precision3d` | `ellipsoid:g1674` | Vantor states WGS84 G1674 explicitly for Precision3D products; G1674 is aligned to ITRF2008 @ epoch 2005.0 |
 | `earthdem` | `ellipsoid:itrf2014` | see below — **unregistered** at every level; expect meters-level vertical bias, coregistration still required |

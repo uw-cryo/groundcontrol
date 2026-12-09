@@ -206,11 +206,16 @@ def build_utm_itrf2020_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2008 (≡ WGS 84 (G1674) to ~cm; dynamic).
 
-    With GDAL selecting the operation (no -ct), a point from NAD83(2011)
-    gets the same position on this target and on wgs84_g1674, to 0.1 mm,
-    with or without a coordinate epoch (gdaltransform, GDAL 3.13.3 /
-    PROJ 9.9.0, 2026-12-09). A Las Vegas test on 2026-07-09 (versions not
-    recorded) found a null NAD83<->WGS84 tie for the wgs84_g1674 target.
+    With GDAL selecting the operation (no -ct), whether the NAD83(2011) to
+    ITRF Helmert is applied depends on how the source is declared, not on
+    whether the target is this ITRF alias or wgs84_g1674. A source declared
+    on NAD83(2011) gets the Helmert on both targets, to the same position
+    within 0.1 mm, with or without a coordinate epoch. A source declared on
+    WGS 84 (EPSG:3857 + NAVD88, as 3DEP EPT data are labelled) gives an
+    output 0.08-0.41 m from a null relabel on the ITRF targets, against
+    1.2-1.5 m on the G1674 and G2139 targets. Measured at Las Vegas with
+    gdal.Warp on GDAL 3.12.0 / PROJ 9.7.1 and on GDAL 3.13.3 / PROJ 9.9.0,
+    with identical results (2026-12-09).
     """
     return build_utm_realization_3d(utm_epsg, ITRF2008_EPSG, "ITRF2008")
 
@@ -218,8 +223,9 @@ def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2014_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2014 (≡ WGS 84 (G2139) to ~cm; dynamic).
 
-    Gives the same position as wgs84_g2139 to 0.1 mm; see
-    :func:`build_utm_itrf2008_3d`.
+    For a NAD83(2011)-declared source, gives the same position as
+    wgs84_g2139 to 0.1 mm. A source declared on WGS 84 gives different
+    results on the two targets; see :func:`build_utm_itrf2008_3d`.
     """
     return build_utm_realization_3d(utm_epsg, ITRF2014_EPSG, "ITRF2014")
 
@@ -485,14 +491,13 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
     baked in (``projinfo --t_epoch``), for enforcement via gdalwarp ``-ct``.
 
     An explicit pipeline fixes the operation, so the result does not depend
-    on GDAL's own selection. A Las Vegas validation on 2026-07-10 (GDAL and
-    PROJ versions not recorded) found GDAL's selection with
-    ``-t_coord_epoch`` null-tying the horizontal Helmert for WGS84-realization
-    targets, and for ITRF targets when the source compound declared its
-    NAD83(2011) base. On GDAL 3.13.3 / PROJ 9.9.0 (2026-12-09), the same
-    sources (EPSG:26911+5703, EPSG:6340+5703) into G2139, G1674 and ITRF2014
-    UTM 11N targets get the Helmert with every combination of
-    ``-s_coord_epoch``/``-t_coord_epoch``. projinfo emits the top-ranked
+    on GDAL's own selection, which changes with the source declaration. With
+    gdal.Warp and ``-t_coord_epoch`` at Las Vegas, a source declared on
+    WGS 84 (EPSG:3857 + NAVD88) gives an output 0.08-0.41 m from a null
+    relabel on ITRF2008/2014/2020 UTM targets, while sources declared on NAD83(2011)
+    get the time-dependent Helmert (1.2-1.5 m) on ITRF and WGS 84
+    realization targets alike (GDAL 3.12.0 / PROJ 9.7.1 and GDAL 3.13.3 /
+    PROJ 9.9.0, 2026-12-09). projinfo emits the top-ranked
     operation with ``+proj=set +v_4=<epoch>`` bookends, so the
     time-dependent Helmert is evaluated at the requested epoch without 4D
     input — usable as a static ``-ct`` string and recordable as provenance.

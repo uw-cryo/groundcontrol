@@ -314,6 +314,8 @@ def _classify_input(path):
 VDATUM_PRESETS = {
     "3dep": "EPSG:5703",
     "cop30": "EPSG:3855:itrf2014",
+    "srtm": "EPSG:5773:itrf2014",
+    "nasadem": "EPSG:5773:itrf2014",
     "precision3d": "ellipsoid:g1674",
     "earthdem": "ellipsoid:itrf2014",
     "arcticdem": "ellipsoid:itrf2014",
@@ -330,6 +332,12 @@ _PRESET_NOTES = {
             "will change this) [as of 2026-08]",
     "cop30": "Copernicus GLO-30/90: EGM2008 heights, grid rebased to "
              "ITRF2014 [as of 2026-08]",
+    "srtm": "SRTM v3 (GL1/GL3): EGM96 heights, grid rebased to ITRF2014; "
+            "not for SRTM DEMs converted to ellipsoidal heights "
+            "[as of 2026-12]",
+    "nasadem": "NASADEM_HGT void-filled heights: EGM96, grid rebased to "
+               "ITRF2014; the SRTM-only float heights are ellipsoidal and "
+               "need another --vdatum [as of 2026-12]",
     "precision3d": "Vantor-stated WGS84 G1674 (= ITRF2008 @ 2005.0) "
                    "[as of 2026-08]",
     "earthdem": "UNREGISTERED strips + mosaics (v1.1): meters-level "
@@ -793,7 +801,8 @@ def assess_dem_main(argv=None) -> int:
                         "'ellipsoid:<realization>' (itrf2020/itrf2014/itrf2008/"
                         "g2139/g1674 — REQUIRED for WGS84-ensemble horizontals "
                         "like EPSG:326xx), a product PRESET (3dep, cop30, "
-                        "precision3d, earthdem, arcticdem, rema — the "
+                        "srtm, nasadem, precision3d, earthdem, arcticdem, "
+                        "rema — the "
                         "researched source-delivery frame, dated; see "
                         "docs/vdatum.md), "
                         "or any vertical CRS ('EPSG:5703' NAVD88, 'EPSG:3855' "

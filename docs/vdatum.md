@@ -25,6 +25,8 @@ the preset does and does not claim).
 |---|---|---|
 | `3dep` | `EPSG:5703` | USGS 3DEP lidar as delivered: NAVD88 orthometric (PROJ's transform chain currently uses GEOID18 in CONUS and GEOID12B in Alaska) |
 | `cop30` | `EPSG:3855:itrf2014` | Copernicus GLO-30/90: EGM2008 heights on an ensemble-labeled grid, rebased to ITRF2014 for the horizontal legs |
+| `srtm` | `EPSG:5773:itrf2014` | SRTM v3 (SRTMGL1/GL3): the user guide (2015, §2.1.4) gives heights "referenced to the WGS84/EGM96 geoid" and names no WGS 84 realization, so the grid is rebased to ITRF2014 as for `cop30`. Not for SRTM DEMs converted to ellipsoidal heights, such as OpenTopography's SRTM GL1 Ellipsoidal |
+| `nasadem` | `EPSG:5773:itrf2014` | NASADEM_HGT: the user guide (§3) puts the void-filled integer heights (`hgt`) on the EGM96 geoid and the SRTM-only floating-point heights on the WGS84 ellipsoid. The preset is for `hgt` only |
 | `precision3d` | `ellipsoid:g1674` | Vantor states WGS84 G1674 explicitly for Precision3D products; G1674 is aligned to ITRF2008 @ epoch 2005.0 |
 | `earthdem` | `ellipsoid:itrf2014` | see below — **unregistered** at every level; expect meters-level vertical bias, coregistration still required |
 | `arcticdem` | `ellipsoid:itrf2014` | strips unregistered (~4 m absolute, PGC's figure); mosaic v4.1 anchored to GrIMP v2 (→ IS2/ITRF2014) over Greenland, **Copernicus GLO-30 elsewhere** |
@@ -38,8 +40,9 @@ the two general mechanisms behind every preset.
 
 ## Presets are dated snapshots
 
-Every preset records the **source-delivery default as of 2026-08**, and the
-resolve-time note says so. These will move:
+Every preset records the **source-delivery default as of the date in its
+note** (2026-08, or 2026-12 for `srtm` and `nasadem`), and the resolve-time
+note prints that date. These will move:
 
 - **NSRS 2022 modernization**: NAVD88 and the NAD83 realizations are being
   replaced (NATRF2022 + NAPGD2022/GEOID2022). Once 3DEP products start

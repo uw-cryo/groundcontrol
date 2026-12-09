@@ -213,9 +213,14 @@ def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
     within 0.1 mm, with or without a coordinate epoch. A source declared on
     WGS 84 (EPSG:3857 + NAVD88, as 3DEP EPT data are labelled) gives an
     output 0.08-0.41 m from a null relabel on the ITRF targets, against
-    1.2-1.5 m on the G1674 and G2139 targets. Measured at Las Vegas with
-    gdal.Warp on GDAL 3.12.0 / PROJ 9.7.1 and on GDAL 3.13.3 / PROJ 9.9.0,
-    with identical results (2026-12-09).
+    1.2-1.5 m on the G1674 and G2139 targets. For the sources on the WGS 84
+    ensemble (EPSG:4979, EPSG:3857 + NAVD88), this target and wgs84_g1674,
+    or itrf2014 and wgs84_g2139, differ by up to 1.4 m horizontally and
+    0.75 m vertically; for a G1150 source (EPSG:9055 + EGM2008), by up to
+    12 mm and 5 cm. Declaring the source on its real NAD83 or ITRF datum
+    makes the two targets agree. Measured at Las Vegas with gdal.Warp and
+    gdaltransform on GDAL 3.12.0 / PROJ 9.7.1 and on GDAL 3.13.3 /
+    PROJ 9.9.0, with identical results (2026-12-09).
     """
     return build_utm_realization_3d(utm_epsg, ITRF2008_EPSG, "ITRF2008")
 

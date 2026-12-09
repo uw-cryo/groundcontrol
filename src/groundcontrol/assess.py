@@ -551,12 +551,14 @@ def summarize_dz(sampled, products=None, segments=SEGMENTS):
     ``products`` defaults to every ``dz_*`` column present. Returns a
     DataFrame with one row per (product, segment) plus an ``ALL`` segment.
     Dual-track reporting (owner 2026-07-16; ASPRS Ed.2/LBS-2024 vocabulary):
-    robust ``median_m``/``nmad_m`` over all finite residuals, then the
-    parametric set the cal/val community expects AFTER a 3*NMAD outlier gate
-    — ``mean_m`` (bias), ``std_m`` (1-sigma, ddof=1), ``rmse_m``,
+    robust ``median_m``/``nmad_m``/``rmse_robust_m`` (sqrt(median^2 +
+    NMAD^2)), then the parametric set the cal/val community expects —
+    ``mean_m`` (bias), ``std_m`` (1-sigma, ddof=1), ``rmse_m``,
     ``le90_m``/``le95_m`` (empirical |error| percentiles) — plus ``n``,
-    ``n_valid`` (finite dh; the gap-honesty count), ``n_out`` (removed by the
-    gate) and ``xform_acc_m`` (stated transform budget for the chain).
+    ``n_valid`` (finite dh; the gap-honesty count), ``n_out`` and
+    ``xform_acc_m`` (stated transform budget for the chain). Both sets use
+    ALL finite residuals: no outlier is removed. ``n_out`` counts the
+    residuals beyond 3*NMAD of the median, flagged for investigation.
     ``applies`` is False where the segment does not validate that product
     class (e.g. VVA vs a DSM) — rows are reported as context, never dropped.
     """
@@ -588,8 +590,9 @@ def summarize_dz(sampled, products=None, segments=SEGMENTS):
             r = error_report(v_all[m])
             rows.append({
                 "product": prod, "segment": label,
-                "n": int(m.sum()), "n_valid": r["n"], "n_out": r["n_outliers"],
+                "n": int(m.sum()), "n_valid": r["n"], "n_out": r["n_flagged"],
                 "median_m": r["median"], "nmad_m": r["nmad"],
+                "rmse_robust_m": r["rmse_robust"],
                 "mean_m": r["mean"], "std_m": r["std"], "rmse_m": r["rmse"],
                 "le90_m": r["le90"], "le95_m": r["le95"],
                 "xform_acc_m": _budget(m),

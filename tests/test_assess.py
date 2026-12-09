@@ -443,10 +443,10 @@ def test_error_report_zero_nmad_skips_gate():
     """Quantized residuals (>=50% identical) collapse NMAD to 0; the gate must
     then keep everything, never report fake-perfect stats."""
     from groundcontrol.accuracy import error_report
-    r = error_report([0.0] * 10 + [0.01] * 5)
-    assert r["n_outliers"] == 0 and r["n_used"] == 15
+    r = error_report([0.0] * 10 + [0.01] * 5, gate="nmad_median")
+    assert r["n_outliers"] == 0 and r["n_used"] == 15 and r["n_flagged"] == 0
     assert r["rmse"] > 0
-    r2 = error_report([0.05] * 8 + [0.06] * 4 + [0.30])
+    r2 = error_report([0.05] * 8 + [0.06] * 4 + [0.30], gate="nmad_median")
     assert r2["n_outliers"] == 0 and r2["mean"] > 0.05
 
 
@@ -700,3 +700,40 @@ def test_transform_control_native_retarget_for_mismatched_vertical():
     tt_native = calls[[i for i, s in enumerate(srcs)
                        if s == "EPSG:7912"][0]][1]
     assert tt_native.tolist() == [2022.3]          # per-row epoch, not 2010
+
+
+def test_summarize_dz_reports_ungated_parametric_and_robust_sets():
+    # owner 2026-12-03: no gated parametric statistics in the table. One
+    # blunder among 30 residuals stays IN mean/std/rmse/le90 and is counted in
+    # n_out (flagged beyond 3*NMAD), while the robust set is unmoved by it.
+    rng = np.random.default_rng(0)
+    dz = np.r_[rng.normal(0.05, 0.10, 30), 8.0]
+    g = gpd.GeoDataFrame(
+        {"source": ["opus"] * 31, "point_type": ["gnss_campaign"] * 31, "dz_DSM": dz},
+        geometry=gpd.points_from_xy(np.arange(31.0), [0.0] * 31), crs="EPSG:32611")
+    row = summarize_dz(g)
+    row = row[row.segment == "ALL"].iloc[0]
+    assert row["n_valid"] == 31 and row["n_out"] == 1
+    assert row["rmse_m"] == pytest.approx(np.sqrt((dz ** 2).mean()), rel=1e-12)
+    assert row["mean_m"] == pytest.approx(dz.mean(), rel=1e-12)
+    assert row["std_m"] == pytest.approx(dz.std(ddof=1), rel=1e-12)
+    assert row["rmse_m"] > 1.4 and row["rmse_robust_m"] < 0.2
+    assert row["rmse_robust_m"] == pytest.approx(
+        np.hypot(row["median_m"], row["nmad_m"]), rel=1e-12)
+
+
+def test_stats_table_shows_robust_rmse_and_flag_count():
+    from groundcontrol.figures import stats_table
+    rng = np.random.default_rng(0)
+    dz = np.r_[rng.normal(0.05, 0.10, 30), 8.0]
+    head, row = (t for t, _c, _b in stats_table([("NVA", dz, "k")]))
+    assert head.split() == ["(m)", "n", "med", "NMAD", "rRMSE", "mean", "σ",
+                            "RMSE", "LE90", "flag"]
+    cells = row.split()
+    assert cells[1] == "31" and cells[-1] == "1" and len(head) == len(row)
+    med, nmad = np.median(dz), 1.4826 * np.median(np.abs(dz - np.median(dz)))
+    assert cells[4] == f"{np.hypot(med, nmad):.2f}"      # the robust RMSE cell
+    assert float(cells[7]) == pytest.approx(1.44, abs=0.01)
+    # a median flagged with * still fits its cell, and so does +/-99.99
+    wide = stats_table([("NVA", dz - 99.9, "k")], flagged={"NVA"})
+    assert len({len(t) for t, _c, _b in wide}) == 1

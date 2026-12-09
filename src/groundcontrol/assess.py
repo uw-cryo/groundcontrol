@@ -162,11 +162,11 @@ def has_vertical_axis(crs) -> bool:
 
 
 def height_unit_factor(crs) -> float:
-    """Metres per unit of ``crs``'s height axis: 1.0 for metres,
+    """Meters per unit of ``crs``'s height axis: 1.0 for meters,
     0.3048006096 for US survey feet (``EPSG:6360``, NAVD88 height (ftUS)),
     and 1.0 when ``crs`` is None or has no height axis. Heights landed in a
     target frame (``h_ell``, ``h_<product>``) are in this unit; dz and its
-    statistics are converted to metres with it.
+    statistics are converted to meters with it.
     """
     import pyproj
 
@@ -218,8 +218,8 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         # compound tag carries height semantics and must match exactly — an
         # EPSG:6319 (ellipsoidal-height) frame run under the default NAVD88
         # landing would get the geoid undulation applied to already-
-        # ellipsoidal heights, and the dh_stats tripwire would then read like
-        # a plausible geoid signal instead of an error.
+        # ellipsoidal heights, and the h_ell - H values logged in dh_stats
+        # would then look like an ordinary geoid height, not an error.
         horiz = (assumed.sub_crs_list[0] if assumed.is_compound
                  else assumed.to_2d())
 
@@ -482,7 +482,7 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
     out["xform_acc_m"] = acc_row
     out = out.set_geometry(gpd.points_from_xy(E, N), crs=target_crs)
     # h_ell is in the target's height unit (US survey feet for EPSG:6360)
-    # and H in metres (schema), so convert h_ell before differencing
+    # and H in meters (schema), so convert h_ell before differencing
     dh = h_ell * height_unit_factor(tgt) - H
     finite = np.isfinite(dh)
     info = {
@@ -495,8 +495,11 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         "n_vertical_excluded": n_vert_excluded,
         "n_vertical_native": n_vert_native,
         "vertical_note": vert_note,
-        # h_ell - H (both in metres) == applied geoid undulation + frame
-        # tie; a gross-error tripwire
+        # h_ell - H, both in meters: the height change the transform
+        # applied (mostly the geoid height for an ellipsoidal target; the
+        # difference between the two height datums for an orthometric one).
+        # Its min, median and max are logged so that a wrong chain, such as
+        # a missing geoid step, shows up as an unexpected value.
         "dh_stats": {k: float(v) for k, v in
                      zip(("min", "median", "max"),
                          (np.min(dh[finite]), np.median(dh[finite]), np.max(dh[finite])))}
@@ -518,10 +521,10 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     ``gdf``'s CRS) and ``dz_<name>`` (product minus control, in the
     product's vertical reference — ellipsoidal or orthometric, whichever
     the product declares; the figures label it "dz = <name> − control").
-    ``dz_<name>`` is always in metres: for a CRS whose height axis is in
+    ``dz_<name>`` is always in meters: for a CRS whose height axis is in
     other units (``EPSG:6360``, US survey feet) it is converted with
     :func:`height_unit_factor`, so the ``_m`` statistics of
-    :func:`summarize_dz` and the figures' metre labels hold.
+    :func:`summarize_dz` and the figures' meter labels hold.
     Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n``. NaN where the
     raster has nodata or the point is outside — points in a merge-mosaic gap
     (e.g. a missing DTM tile) stay NaN and are reported, never dropped.
@@ -532,7 +535,7 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     to_m = height_unit_factor(gdf.crs)
     if to_m != 1.0:
         logger.info("sample_products: the target height axis is not in "
-                    "metres (%g m per unit); dz is converted to metres",
+                    "meters (%g m per unit); dz is converted to meters",
                     to_m)
     for name, r in products.items():
         clash = [c for c in (f"h_{name}", f"dz_{name}",

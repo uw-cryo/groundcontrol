@@ -414,7 +414,8 @@ def test_transform_control_xform_acc_column():
 def test_transform_control_rejects_mismatched_declared_crs():
     """A 3D-tagged (ellipsoidal-height) frame under the default NAVD88 landing
     would get the geoid undulation applied to already-ellipsoidal heights —
-    and the dh_stats tripwire would read like a plausible geoid signal."""
+    and the h_ell - H values logged in dh_stats would look like an ordinary
+    geoid height, not an error."""
     ctl = _control_6319()  # declares EPSG:6319
     with pytest.raises(ValueError, match="refusing to reinterpret"):
         transform_control(ctl, UTM12_3D, aoi_bounds_4326=AOI_AZ)
@@ -702,7 +703,7 @@ def test_transform_control_native_retarget_for_mismatched_vertical():
     assert tt_native.tolist() == [2022.3]          # per-row epoch, not 2010
 
 
-FTUS = 0.30480060960121924   # metres per US survey foot
+FTUS = 0.30480060960121924   # meters per US survey foot
 
 
 def test_height_unit_factor():
@@ -714,10 +715,10 @@ def test_height_unit_factor():
     assert height_unit_factor(None) == 1.0
 
 
-def test_transform_control_dh_stats_in_metres_for_ftus_target():
-    """h_ell is in the target's ftUS; the h_ell - H tripwire is in metres
-    (it subtracted metres from feet: 328.08 - 100 for a pure unit
-    conversion)."""
+def test_transform_control_dh_stats_in_meters_for_ftus_target():
+    """h_ell is in the target's ftUS, and the h_ell - H values logged in
+    dh_stats are in meters (they had subtracted meters from feet: 328.08 -
+    100 for a pure unit conversion)."""
     ctl = gpd.GeoDataFrame(
         {"source": ["ngs", "ngs"], "point_type": ["monument", "monument"],
          "id": ["A", "B"], "height": [100.0, 3.0],
@@ -731,10 +732,10 @@ def test_transform_control_dh_stats_in_metres_for_ftus_target():
     assert info["dh_stats"]["median"] == pytest.approx(0.0, abs=1e-9)
 
 
-def test_sample_products_dz_in_metres_for_ftus_target(tmp_path):
+def test_sample_products_dz_in_meters_for_ftus_target(tmp_path):
     """A target whose height axis is ftUS (EPSG:6360) gives h_ell and the
-    sampled heights in ftUS; dz_<name> is converted to metres so that the
-    _m statistics and the figures' metre labels hold."""
+    sampled heights in ftUS; dz_<name> is converted to meters so that the
+    _m statistics and the figures' meter labels hold."""
     t = Affine(1.0, 0.0, 1000.0, 0.0, -1.0, 2000.0)
     path = tmp_path / "dem_ftus.tif"
     with rasterio.open(path, "w", driver="GTiff", height=10, width=10,

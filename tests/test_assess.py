@@ -700,3 +700,58 @@ def test_transform_control_native_retarget_for_mismatched_vertical():
     tt_native = calls[[i for i, s in enumerate(srcs)
                        if s == "EPSG:7912"][0]][1]
     assert tt_native.tolist() == [2022.3]          # per-row epoch, not 2010
+
+
+FTUS = 0.30480060960121924   # metres per US survey foot
+
+
+def test_height_unit_factor():
+    from groundcontrol.assess import height_unit_factor
+    assert height_unit_factor("EPSG:6360") == pytest.approx(FTUS)
+    assert height_unit_factor("EPSG:2926+6360") == pytest.approx(FTUS)
+    assert height_unit_factor("EPSG:6340+5703") == 1.0
+    assert height_unit_factor("EPSG:2926") == 1.0    # no height axis
+    assert height_unit_factor(None) == 1.0
+
+
+def test_transform_control_dh_stats_in_metres_for_ftus_target():
+    """h_ell is in the target's ftUS; the h_ell - H tripwire is in metres
+    (it subtracted metres from feet: 328.08 - 100 for a pure unit
+    conversion)."""
+    ctl = gpd.GeoDataFrame(
+        {"source": ["ngs", "ngs"], "point_type": ["monument", "monument"],
+         "id": ["A", "B"], "height": [100.0, 3.0],
+         "vertical_crs": ["EPSG:5703", "EPSG:5703"]},
+        geometry=gpd.points_from_xy([-122.69, -122.6], [48.22, 48.3]),
+        crs="EPSG:6318")
+    out, info = transform_control(ctl, "EPSG:6318+6360",
+                                  source_crs="EPSG:6318+5703",
+                                  aoi_bounds_4326=(-122.8, 48.1, -122.5, 48.4))
+    np.testing.assert_allclose(out["h_ell"], [100.0 / FTUS, 3.0 / FTUS])
+    assert info["dh_stats"]["median"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_sample_products_dz_in_metres_for_ftus_target(tmp_path):
+    """A target whose height axis is ftUS (EPSG:6360) gives h_ell and the
+    sampled heights in ftUS; dz_<name> is converted to metres so that the
+    _m statistics and the figures' metre labels hold."""
+    t = Affine(1.0, 0.0, 1000.0, 0.0, -1.0, 2000.0)
+    path = tmp_path / "dem_ftus.tif"
+    with rasterio.open(path, "w", driver="GTiff", height=10, width=10,
+                       count=1, dtype="float64", crs="EPSG:2926",
+                       transform=t) as dst:
+        dst.write(np.full((10, 10), 100.0), 1)
+    pts = gpd.GeoDataFrame(
+        {"source": ["ngs"] * 3, "point_type": ["monument"] * 3,
+         "h_ell": [90.0, 100.0, 110.0]},                         # ftUS
+        geometry=gpd.points_from_xy([1003.0, 1005.0, 1007.0],
+                                    [1995.0, 1995.0, 1995.0]),
+        crs="EPSG:2926+6360")
+    out = sample_products(pts, {"DEM": str(path)},
+                          declared_crs="EPSG:2926+6360")
+    np.testing.assert_allclose(out["h_DEM"], [100.0, 100.0, 100.0])  # ftUS
+    np.testing.assert_allclose(out["dz_DEM"], [10 * FTUS, 0.0, -10 * FTUS])
+    stats = summarize_dz(out)
+    allrow = stats[stats["segment"] == "ALL"].iloc[0]
+    assert allrow["median_m"] == pytest.approx(0.0, abs=1e-9)
+    assert allrow["nmad_m"] == pytest.approx(1.4826 * 10 * FTUS, rel=1e-3)

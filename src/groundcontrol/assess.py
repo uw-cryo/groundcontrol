@@ -161,6 +161,24 @@ def has_vertical_axis(crs) -> bool:
     return bool(vertical) and len(horizontal) >= 2
 
 
+def height_unit_factor(crs) -> float:
+    """Metres per unit of ``crs``'s height axis: 1.0 for metres,
+    0.3048006096 for US survey feet (``EPSG:6360``, NAVD88 height (ftUS)),
+    and 1.0 when ``crs`` is None or has no height axis. Heights landed in a
+    target frame (``h_ell``, ``h_<product>``) are in this unit; dz and its
+    statistics are converted to metres with it.
+    """
+    import pyproj
+
+    if crs is None:
+        return 1.0
+    crs = pyproj.CRS.from_user_input(crs)
+    for a in crs.axis_info:
+        if a.direction.lower() in ("up", "down"):
+            return float(a.unit_conversion_factor)
+    return 1.0
+
+
 def transform_control(control, target_crs, *, target_epoch=2010.0,
                       source_crs=None, aoi_bounds_4326=None):
     """Land control points into the assessed product's 3D frame.
@@ -463,7 +481,9 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
     # for re-targeted rows; NaN where masked (never silently zero)
     out["xform_acc_m"] = acc_row
     out = out.set_geometry(gpd.points_from_xy(E, N), crs=target_crs)
-    dh = h_ell - H
+    # h_ell is in the target's height unit (US survey feet for EPSG:6360)
+    # and H in metres (schema), so convert h_ell before differencing
+    dh = h_ell * height_unit_factor(tgt) - H
     finite = np.isfinite(dh)
     info = {
         "source_crs": str(source_crs or CONTROL_LANDING_CRS),
@@ -475,13 +495,14 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         "n_vertical_excluded": n_vert_excluded,
         "n_vertical_native": n_vert_native,
         "vertical_note": vert_note,
-        # h_ell - H == applied geoid undulation + frame tie; a gross-error tripwire
+        # h_ell - H (both in metres) == applied geoid undulation + frame
+        # tie; a gross-error tripwire
         "dh_stats": {k: float(v) for k, v in
                      zip(("min", "median", "max"),
                          (np.min(dh[finite]), np.median(dh[finite]), np.max(dh[finite])))}
         if finite.any() else None,
     }
-    logger.info("transform_control: %s (accuracy %s m), h_ell-H median %s",
+    logger.info("transform_control: %s (accuracy %s m), h_ell-H median %s m",
                 info["description"], info["accuracy_m"],
                 None if info["dh_stats"] is None else f"{info['dh_stats']['median']:.2f}")
     return out, info
@@ -493,10 +514,14 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
 
     ``products`` maps a short product name (e.g. ``"DSM"``) to a raster path
     (or DataArray) **in the same CRS as** ``gdf`` (asserted per raster). Adds,
-    per product: ``h_<name>`` (sampled height) and ``dz_<name>`` (product
-    minus control, in the product's vertical reference — ellipsoidal or
-    orthometric, whichever the product declares; the figures label it
-    "dz = <name> − control").
+    per product: ``h_<name>`` (sampled height, in the height unit of
+    ``gdf``'s CRS) and ``dz_<name>`` (product minus control, in the
+    product's vertical reference — ellipsoidal or orthometric, whichever
+    the product declares; the figures label it "dz = <name> − control").
+    ``dz_<name>`` is always in metres: for a CRS whose height axis is in
+    other units (``EPSG:6360``, US survey feet) it is converted with
+    :func:`height_unit_factor`, so the ``_m`` statistics of
+    :func:`summarize_dz` and the figures' metre labels hold.
     Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n``. NaN where the
     raster has nodata or the point is outside — points in a merge-mosaic gap
     (e.g. a missing DTM tile) stay NaN and are reported, never dropped.
@@ -504,6 +529,11 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     from groundcontrol.sample import sample_raster
 
     out = gdf
+    to_m = height_unit_factor(gdf.crs)
+    if to_m != 1.0:
+        logger.info("sample_products: the target height axis is not in "
+                    "metres (%g m per unit); dz is converted to metres",
+                    to_m)
     for name, r in products.items():
         clash = [c for c in (f"h_{name}", f"dz_{name}",
                              f"h_{name}_nmad", f"h_{name}_n") if c in out.columns]
@@ -540,6 +570,8 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
             elif " minus " in c:
                 rename[c] = f"dz_{name}"
         out = out.rename(columns=rename)
+        if to_m != 1.0:
+            out[f"dz_{name}"] = out[f"dz_{name}"].astype("float64") * to_m
         n_fin = int(np.isfinite(out[f"dz_{name}"].to_numpy(dtype="float64")).sum())
         logger.info("sampled %s: %d/%d points finite", name, n_fin, len(out))
     return out

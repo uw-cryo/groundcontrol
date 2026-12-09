@@ -409,6 +409,7 @@ def _vdatum_target_crs(products, vdatum):
               f"({_PRESET_NOTES[key]})", file=sys.stderr)
         vdatum = VDATUM_PRESETS[key]
     seen = {}
+    non_metre = {}
     for name, path in products.items():
         with rasterio.open(path) as src:
             crs = src.crs
@@ -442,15 +443,7 @@ def _vdatum_target_crs(products, vdatum):
         if crs.is_projected and any(
                 abs(a.unit_conversion_factor - 1.0) > 1e-12
                 for a in crs.axis_info):
-            # the rebase keeps these axes (H1) but the composed target's
-            # HEIGHT axis is metres, and groundcontrol assumes elevations
-            # are metres throughout — a raster storing ftUS heights would
-            # be wrong by 3.28x. Full ftUS support is deferred; be loud.
-            print(f"warning: product {name} uses non-metre horizontal "
-                  f"units ({crs.axis_info[0].unit_name}); elevations are "
-                  "assumed METRES — a raster storing survey-foot heights "
-                  "will be wrong by 3.28x (full ftUS support pending)",
-                  file=sys.stderr)
+            non_metre[name] = crs.axis_info[0].unit_name
         seen[name] = crs
     first = next(iter(seen.values()))
     for name, crs in seen.items():
@@ -461,6 +454,21 @@ def _vdatum_target_crs(products, vdatum):
     out = with_vdatum(first, vdatum)
     print(f"target CRS: {out.name} (product horizontal + --vdatum "
           f"{vdatum})", file=sys.stderr)
+    if non_metre:
+        # the raster's values are read as heights in the TARGET's height
+        # unit, which comes from the --vdatum vertical (metres for
+        # EPSG:5703, US survey feet for EPSG:6360), not from the horizontal
+        # unit. A raster storing heights in the other unit is off by
+        # 3.28x, and nothing in the file says which it stores.
+        v_unit = next((a.unit_name for a in out.axis_info
+                       if a.direction.lower() in ("up", "down")), "unknown")
+        for name, h_unit in non_metre.items():
+            print(f"warning: product {name} has {h_unit} horizontal units; "
+                  f"its raster values are read as heights in {v_unit} "
+                  f"(the --vdatum vertical's unit) — if the raster stores "
+                  "heights in another unit, dz is off by that ratio "
+                  "(3.28x between metres and feet). dz and its statistics "
+                  "are reported in metres", file=sys.stderr)
     return out.to_wkt()
 
 

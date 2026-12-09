@@ -809,8 +809,9 @@ def test_vdatum_presets_and_polar_rebase(tmp_path):
     wkt = _vdatum_target_crs({"DSM": ens}, "earthdem")
     assert pyproj.CRS(wkt).equals(build_utm_itrf2014_3d(32610))
     assert VDATUM_PRESETS["precision3d"] == "ellipsoid:g1674"
-    assert set(VDATUM_PRESETS) == {"3dep", "cop30", "precision3d",
-                                   "earthdem", "arcticdem", "rema"}
+    assert set(VDATUM_PRESETS) == {"3dep", "cop30", "srtm", "nasadem",
+                                   "precision3d", "earthdem", "arcticdem",
+                                   "rema"}
     c = with_vdatum("EPSG:3413", "ellipsoid:itrf2014")   # ArcticDEM grid
     assert c.name.startswith("ITRF2014 /")
     assert len(c.axis_info) == 3
@@ -820,6 +821,30 @@ def test_vdatum_presets_and_polar_rebase(tmp_path):
     want = CompoundCRS(name="x", components=[pyproj.CRS.from_epsg(9000),
                                              pyproj.CRS.from_epsg(3855)])
     assert cop.equals(want)
+    # srtm and nasadem: EGM96 heights on the same rebased grid
+    egm96 = CompoundCRS(name="x", components=[pyproj.CRS.from_epsg(9000),
+                                              pyproj.CRS.from_epsg(5773)])
+    for key in ("srtm", "nasadem"):
+        assert with_vdatum("EPSG:4326", VDATUM_PRESETS[key]).equals(egm96)
+
+
+def test_vdatum_egm96_presets_resolve_and_print_note(tmp_path, capsys):
+    """srtm/nasadem give EGM96 heights on the product's own grid rebased to
+    ITRF2014, and print the dated note, including the ellipsoidal caveat."""
+    import pyproj
+
+    from groundcontrol.cli import _vdatum_target_crs
+    ens = _plane_tif_wgs84(tmp_path)
+    for key in ("SRTM", "nasadem"):
+        crs = pyproj.CRS(_vdatum_target_crs({"DSM": ens}, key))
+        horiz, vert = crs.sub_crs_list
+        assert vert.equals(pyproj.CRS.from_epsg(5773))
+        assert horiz.geodetic_crs.equals(pyproj.CRS.from_epsg(9000))
+        assert horiz.coordinate_operation.name == "UTM zone 10N"
+    err = capsys.readouterr().err
+    assert "preset 'srtm' -> EPSG:5773:itrf2014" in err
+    assert "preset 'nasadem' -> EPSG:5773:itrf2014" in err
+    assert "ellipsoidal" in err and "[as of 2026-12]" in err
 
 
 def test_assess_ensemble_refusal_names_pgc_presets(tmp_path, monkeypatch):

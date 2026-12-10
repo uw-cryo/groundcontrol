@@ -40,11 +40,13 @@ the two general mechanisms behind every preset.
 
 ## Outside CONUS and Alaska
 
-The USGS Lidar Base Specification names NAVD88 with GEOID18 for CONUS.
-For Alaska, Hawaii, Puerto Rico, the US Virgin Islands, Guam, the Northern
-Mariana Islands and American Samoa, it says the horizontal and vertical
-datums and the geoid are agreed for each project before data collection,
-so the delivered datum there has to come from the project's metadata.
+The USGS Lidar Base Specification (2025 rev. A, section
+[Datums](https://www.usgs.gov/core-science-systems/ngp/ss/lidar-base-specification-data-processing-and-handling-requirements#datums))
+names NAVD88 with GEOID18 for CONUS. For Alaska, Hawaii, Puerto Rico, the
+US Virgin Islands, Guam, the Northern Mariana Islands and American Samoa,
+it says the horizontal and vertical datums, ellipsoids and geoids are
+agreed for each project before data collection, so the delivered datum
+there has to come from the project's metadata.
 
 PROJ has NAVD88 operations in CONUS (GEOID18) and Alaska (GEOID12B) only.
 `--vdatum` therefore checks that PROJ can relate the stated vertical to

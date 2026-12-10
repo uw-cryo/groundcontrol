@@ -822,22 +822,52 @@ def test_transform_control_native_missing_grid_raises(monkeypatch):
     from groundcontrol.crs import NoTransformPathError
 
     real = assess.get_transformer
-    lon, lat = -66.1, 18.42
+    lon, lat = -104.99, 39.74
     aoi = (lon - .1, lat - .1, lon + .1, lat + .1)
 
     def native_fails(unavailable):
         def fake(src, dst, **kw):
-            if str(src).endswith("+6641"):       # the PRVD02 mark's native chain
+            if str(src).endswith("+7968"):       # the NGVD29 mark's native chain
                 raise NoTransformPathError(
                     "native", {"unavailable_operations": unavailable})
             return real(src, dst, **kw)
         return fake
 
-    ctl = _ngs_marks(["PRVD02"], lon=lon, lat=lat, h=5.0)
-    missing = [{"name": "op", "grids": ["us_noaa_nadcon5_x.tif"]}]
+    ctl = _ngs_marks(["NGVD 29"], lon=lon, lat=lat, h=1600.0)
+    missing = [{"name": "op", "grids": ["us_noaa_vertconw.tif"]}]
     monkeypatch.setattr(assess, "get_transformer", native_fails(missing))
     with pytest.raises(NoTransformPathError):
-        transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+        transform_control(ctl, "EPSG:6318+5703", aoi_bounds_4326=aoi)
     monkeypatch.setattr(assess, "get_transformer", native_fails([]))
-    out, _ = transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+    out, _ = transform_control(ctl, "EPSG:6318+5703", aoi_bounds_4326=aoi)
     assert out["h_ell"].isna().all()
+
+
+def test_same_vertical_datum_transformer_scale_and_scope():
+    """NAVD88 m -> NAVD88 ftUS shares a datum (unit scale only); NAVD88 ->
+    EGM2008, and a 2D or 3D target, do not."""
+    from groundcontrol.assess import _same_vertical_datum_transformer
+    aoi = (-122.74, 48.17, -122.64, 48.27)
+    t, scale = _same_vertical_datum_transformer("EPSG:6318+5703",
+                                                "EPSG:6318+6360", aoi)
+    assert scale == pytest.approx(1 / FTUS)
+    assert _same_vertical_datum_transformer("EPSG:6318+5703",
+                                            "EPSG:6318+3855", aoi) is None
+    assert _same_vertical_datum_transformer("EPSG:6318+5703", "EPSG:6319",
+                                            aoi) is None
+
+
+@pytest.mark.network
+def test_transform_control_keeps_navd88_height_into_harn_ftus():
+    """Into NAD83(HARN) / Washington North (ftUS) + NAVD88 height (ftUS),
+    PROJ's compound operation goes down to the ellipsoid with GEOID18 and
+    back up with GEOID99: 100 m NAVD88 came out 100.21 m. The height now
+    converts by unit only; the position moves with NADCON5."""
+    lon, lat = -122.69, 48.22
+    ctl = _ngs_marks(["NAVD 88"], lon=lon, lat=lat, h=100.0)
+    out, info = transform_control(ctl, "EPSG:2926+6360",
+                                  aoi_bounds_4326=(lon - .05, lat - .05,
+                                                   lon + .05, lat + .05))
+    assert out["h_ell"].iloc[0] * FTUS == pytest.approx(100.0, abs=1e-9)
+    assert "g1999" not in info["pipeline"]
+    assert info["dh_stats"]["median"] == pytest.approx(0.0, abs=1e-9)

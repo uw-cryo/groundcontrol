@@ -179,6 +179,37 @@ def height_unit_factor(crs) -> float:
     return 1.0
 
 
+def _same_vertical_datum_transformer(src, dst, aoi_bounds_4326):
+    """``(transformer, scale)`` when ``src`` and ``dst`` are compound CRSs
+    whose verticals share a vertical datum (NAVD88 in meters and NAVD88 in
+    US survey feet): ``transformer`` moves the horizontal members only, and
+    a height converts by ``scale`` (``src`` units to ``dst`` units). None
+    otherwise.
+
+    A height on one vertical datum does not change with the horizontal
+    realization. PROJ's own compound operation can still go down to the
+    ellipsoid with one geoid model and back up with another: into NAD83(HARN)
+    + NAVD88 height (ftUS) it uses GEOID18 then GEOID99, and a 100 m NAVD88
+    height comes out 0.21 m higher at Island County, WA (0.04 m at
+    Atlanta). NAD83(FBN) and NAD83(NSRS2007) targets in feet do the same,
+    by up to 13 mm.
+    """
+    import pyproj
+
+    s, d = pyproj.CRS(src), pyproj.CRS(dst)
+    if not (s.is_compound and d.is_compound):
+        return None
+    sv = next((c for c in s.sub_crs_list if c.is_vertical), None)
+    dv = next((c for c in d.sub_crs_list if c.is_vertical), None)
+    if (sv is None or dv is None or sv.datum is None or dv.datum is None
+            or sv.datum != dv.datum):
+        return None
+    sh = next(c for c in s.sub_crs_list if not c.is_vertical)
+    dh = next(c for c in d.sub_crs_list if not c.is_vertical)
+    t = get_transformer(sh, dh, aoi_bounds_4326=aoi_bounds_4326)
+    return t, height_unit_factor(sv) / height_unit_factor(dv)
+
+
 def transform_control(control, target_crs, *, target_epoch=2010.0,
                       source_crs=None, aoi_bounds_4326=None):
     """Land control points into the assessed product's 3D frame.
@@ -280,10 +311,8 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
             "EGM2008).")
     if aoi_bounds_4326 is None:
         aoi_bounds_4326 = tuple(control.to_crs("EPSG:4326").total_bounds)
-    src_heights_ok = True
-    try:
-        t = get_transformer(src, target_crs, aoi_bounds_4326=aoi_bounds_4326)
-    except NoTransformPathError as exc:
+
+    def _horizontal_fallback(exc):
         # PROJ has NO operation (not one that lacks a grid, which stays a
         # hard error) between the declared source's vertical and the
         # target's over this AOI: NAVD88 -> PRVD02 in Puerto Rico. Move
@@ -293,16 +322,36 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         src_c = pyproj.CRS(src)
         if (exc.diagnostics.get("unavailable_operations")
                 or not (src_c.is_compound and tgt.is_compound)):
-            raise
-        t = get_transformer(src_c.sub_crs_list[0], tgt.sub_crs_list[0],
-                            aoi_bounds_4326=aoi_bounds_4326)
-        src_heights_ok = False
+            raise exc
+        th = get_transformer(src_c.sub_crs_list[0], tgt.sub_crs_list[0],
+                             aoi_bounds_4326=aoi_bounds_4326)
         logger.warning(
             "transform_control: PROJ has no operation from %s to %s here; "
             "positions move with %s, and heights come only from each "
             "row's native frame (rows without one get h_ell = NaN)",
             src_c.sub_crs_list[1].name, tgt.sub_crs_list[1].name,
-            t.description)
+            th.description)
+        return th
+
+    src_heights_ok = True
+    # same vertical datum on both sides (NAVD88 m -> NAVD88 ftUS): move
+    # positions horizontally and convert heights by unit only, never
+    # through PROJ's geoid round trip (_same_vertical_datum_transformer)
+    same_datum = _same_vertical_datum_transformer(src, tgt, aoi_bounds_4326)
+    z_scale = None
+    if same_datum is not None:
+        t, z_scale = same_datum
+        logger.info("transform_control: source and target heights share a "
+                    "vertical datum; heights are converted by unit only "
+                    "(x %.10g), positions move with %s", z_scale,
+                    t.description)
+    else:
+        try:
+            t = get_transformer(src, target_crs,
+                                aoi_bounds_4326=aoi_bounds_4326)
+        except NoTransformPathError as exc:
+            t = _horizontal_fallback(exc)
+            src_heights_ok = False
     H = control["height"].to_numpy(dtype="float64")
     # per-row VERTICAL compatibility (2026-08-30, found when ngl joined the
     # default sources): the declared source chain is valid only for rows
@@ -393,6 +442,8 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         np.nan_to_num(H, nan=0.0),  # NaN in -> PROJ errcheck aborts; the
         np.full(len(control), float(target_epoch)), errcheck=True)
     out = control.copy()
+    if z_scale is not None:
+        h_ell = H * z_scale
     # horizontal leg is height-independent for these chains, and the
     # heights of masked rows are discarded below
     h_ell = np.where(np.isfinite(H), h_ell, np.nan)
@@ -451,12 +502,19 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
                     # the outer AOI bounds are the same physical area and
                     # already 4326; native x/y may be PROJECTED (UTM
                     # eastings fed as "degrees" broke candidate selection)
-                    t2 = get_transformer(
-                        str(ncrs), target_crs,
-                        aoi_bounds_4326=aoi_bounds_4326)
+                    same2 = _same_vertical_datum_transformer(
+                        str(ncrs), tgt, aoi_bounds_4326)
+                    if same2 is not None:
+                        t2, s2 = same2
+                    else:
+                        t2 = get_transformer(
+                            str(ncrs), target_crs,
+                            aoi_bounds_4326=aoi_bounds_4326)
                     E2, N2, h2, _ = t2.transform(nx[usable], ny[usable],
                                                  nh[usable], tt2[usable],
                                                  errcheck=True)
+                    if same2 is not None:
+                        h2 = nh[usable] * s2
                 except NoTransformPathError as exc:
                     # an operation that exists but lacks a grid stops the
                     # run, as on the declared chain: masking it would turn

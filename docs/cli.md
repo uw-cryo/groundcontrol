@@ -40,7 +40,10 @@ state it:
   (`EPSG:5703` NAVD88, `EPSG:3855` EGM2008), or a product preset (`3dep`, `cop30`,
   `srtm`, `nasadem`, `precision3d`, `earthdem`, `arcticdem`, `rema`). A preset applies the researched
   source-delivery frame for that product line; it is a dated snapshot, since products
-  version and datums move. See the [vertical datum field guide](vdatum.md).
+  version and datums move. The run stops when PROJ cannot relate the stated vertical
+  to ellipsoidal heights over the product, for example NAVD88 in Puerto Rico or
+  Hawaii, and the error lists the vertical CRSs PROJ can use there. See the
+  [vertical datum field guide](vdatum.md).
 - `--target-crs`: an EPSG compound such as `EPSG:6341+5703` (NAD83(2011) / UTM 12N +
   NAVD88), inline WKT, or a `.wkt`/`.prj` file. For custom frames,
   `groundcontrol.geodesy.with_vdatum`, `build_utm_nad83_2011_3d` and `write_crs_file`

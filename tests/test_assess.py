@@ -813,3 +813,31 @@ def test_transform_control_local_datum_target_uses_native_heights():
     assert out["h_ell"].iloc[0] == pytest.approx(5.0)
     assert np.isnan(out["h_ell"].iloc[1])
     assert "no operation from the declared source vertical" in info["vertical_note"]
+
+
+def test_transform_control_native_missing_grid_raises(monkeypatch):
+    """A native chain that exists but lacks a grid stops the run instead of
+    leaving the rows NaN; a native chain with no operation stays masked."""
+    from groundcontrol import assess
+    from groundcontrol.crs import NoTransformPathError
+
+    real = assess.get_transformer
+    lon, lat = -66.1, 18.42
+    aoi = (lon - .1, lat - .1, lon + .1, lat + .1)
+
+    def native_fails(unavailable):
+        def fake(src, dst, **kw):
+            if str(src).endswith("+6641"):       # the PRVD02 mark's native chain
+                raise NoTransformPathError(
+                    "native", {"unavailable_operations": unavailable})
+            return real(src, dst, **kw)
+        return fake
+
+    ctl = _ngs_marks(["PRVD02"], lon=lon, lat=lat, h=5.0)
+    missing = [{"name": "op", "grids": ["us_noaa_nadcon5_x.tif"]}]
+    monkeypatch.setattr(assess, "get_transformer", native_fails(missing))
+    with pytest.raises(NoTransformPathError):
+        transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+    monkeypatch.setattr(assess, "get_transformer", native_fails([]))
+    out, _ = transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+    assert out["h_ell"].isna().all()

@@ -457,6 +457,17 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
                     E2, N2, h2, _ = t2.transform(nx[usable], ny[usable],
                                                  nh[usable], tt2[usable],
                                                  errcheck=True)
+                except NoTransformPathError as exc:
+                    # an operation that exists but lacks a grid stops the
+                    # run, as on the declared chain: masking it would turn
+                    # a fixable install problem (PROJ_NETWORK=ON) into NaN
+                    # heights. No operation at all stays masked.
+                    if exc.diagnostics.get("unavailable_operations"):
+                        raise
+                    logger.warning("transform_control: native chain %s -> "
+                                   "target unavailable (%s); rows stay masked",
+                                   ncrs, exc)
+                    continue
                 except Exception as exc:
                     logger.warning("transform_control: native chain %s -> "
                                    "target unavailable (%s); rows stay masked",

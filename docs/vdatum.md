@@ -23,7 +23,7 @@ the preset does and does not claim).
 
 | `--vdatum` | resolves to | rationale |
 |---|---|---|
-| `3dep` | `EPSG:5703` | USGS 3DEP lidar as delivered: NAVD88 orthometric (PROJ's transform chain currently uses GEOID18 in CONUS and GEOID12B in Alaska) |
+| `3dep` | `EPSG:5703` | USGS 3DEP lidar as delivered: NAVD88 orthometric (PROJ's transform chain currently uses GEOID18 in CONUS and GEOID12B in Alaska). CONUS and Alaska only: see "Outside CONUS and Alaska" below |
 | `cop30` | `EPSG:3855:itrf2014` | Copernicus GLO-30/90: EGM2008 heights on an ensemble-labeled grid, rebased to ITRF2014 for the horizontal legs |
 | `srtm` | `EPSG:5773:itrf2014` | SRTM v3 (SRTMGL1/GL3): the user guide (2015, §2.1.4) gives heights "referenced to the WGS84/EGM96 geoid" and names no WGS 84 realization, so the grid is rebased to ITRF2014 as for `cop30`. Not for SRTM DEMs converted to ellipsoidal heights, such as OpenTopography's SRTM GL1 Ellipsoidal |
 | `nasadem` | `EPSG:5773:itrf2014` | NASADEM_HGT: the user guide (§3) puts the void-filled integer heights (`hgt`) on the EGM96 geoid and the SRTM-only floating-point heights on the WGS84 ellipsoid. The preset is for `hgt` only |
@@ -37,6 +37,41 @@ the polar stereographic grids) on the realized geographic base;
 `<vertical>:<realization>` does the same for an orthometric vertical
 (`EPSG:3855:itrf2014` = EGM2008 heights on an ITRF2014-rebased grid) —
 the two general mechanisms behind every preset.
+
+## Outside CONUS and Alaska
+
+The USGS Lidar Base Specification names NAVD88 with GEOID18 for CONUS.
+For Alaska, Hawaii, Puerto Rico, the US Virgin Islands, Guam, the Northern
+Mariana Islands and American Samoa, it says the horizontal and vertical
+datums and the geoid are agreed for each project before data collection,
+so the delivered datum there has to come from the project's metadata.
+
+PROJ has NAVD88 operations in CONUS (GEOID18) and Alaska (GEOID12B) only.
+`--vdatum` therefore checks that PROJ can relate the stated vertical to
+ellipsoidal heights over the product's footprint, and stops with an error
+when it cannot. The error lists the regional vertical CRSs that PROJ can
+use there:
+
+| region | vertical CRS | geoid grid |
+|---|---|---|
+| Puerto Rico | `EPSG:6641` PRVD02 | GEOID18 |
+| US Virgin Islands | `EPSG:6642` VIVD09 | GEOID18 |
+| Guam | `EPSG:6644` GUVD04 | GEOID12B |
+| Northern Mariana Islands | `EPSG:6640` NMVD03 | GEOID12B |
+| American Samoa | `EPSG:6643` ASVD02 | GEOID12B |
+| Hawaii | none in EPSG | — |
+
+For Hawaii, pass the product's full 3D frame with `--target-crs`. The check
+applies to every `--vdatum` vertical, not only `3dep`: EGM96 and EGM2008
+pass anywhere.
+
+With a regional vertical CRS as the target, NGS marks published on that
+datum keep their heights. Control labelled NAVD88 (FAA runway points, OPUS
+solutions) and marks on local mean sea level get no height there, because
+PROJ has no operation from them to the regional datum. In Guam, the
+Northern Mariana Islands, American Samoa and Hawaii, NGS and FAA control
+also stop at landing: the default landing frame, `EPSG:6318`, has no
+operation to NAD83(MA11) or NAD83(PA11).
 
 ## Presets are dated snapshots
 

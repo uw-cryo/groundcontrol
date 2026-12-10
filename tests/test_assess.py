@@ -756,3 +756,60 @@ def test_sample_products_dz_in_meters_for_ftus_target(tmp_path):
     allrow = stats[stats["segment"] == "ALL"].iloc[0]
     assert allrow["median_m"] == pytest.approx(0.0, abs=1e-9)
     assert allrow["nmad_m"] == pytest.approx(1.4826 * 10 * FTUS, rel=1e-3)
+
+
+def _ngs_marks(vert_datums, lon=-104.99, lat=39.74, h=1600.0):
+    """NGS datasheet records at one point, differing only in vertDatum."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from groundcontrol.sources import ngs
+    rec = _json.loads((_Path(__file__).parent / "data" / "ngs_nde_sample.json")
+                      .read_text())[0]
+    rows = []
+    for i, vd in enumerate(vert_datums):
+        r = dict(rec)
+        r.update(pid=f"XX{i:04d}", vertDatum=vd, posDatum="NAD 83(2011)",
+                 lat=str(lat), lon=str(lon), orthoHt=str(h))
+        rows.append(r)
+    out = ngs.parse_nde(rows)
+    return out.set_geometry(gpd.points_from_xy([lon] * len(out), [lat] * len(out)),
+                            crs="EPSG:6318")
+
+
+def test_transform_control_leaves_non_navd88_ngs_heights_out():
+    """PRVD02 and LMSL marks under a NAVD88 target stay NaN. Every NGS row
+    used to carry native_crs +5703, and the native re-target then used
+    their heights as NAVD88 (1600.0 m out for 1600.0 m in)."""
+    ctl = _ngs_marks(["NAVD 88", "PRVD02", "LMSL"])
+    out, _ = transform_control(ctl, "EPSG:6342+5703",
+                               aoi_bounds_4326=(-105.1, 39.6, -104.9, 39.8))
+    assert out["h_ell"].iloc[0] == pytest.approx(1600.0)
+    assert out["h_ell"].iloc[1:].isna().all()
+
+
+@pytest.mark.network
+def test_transform_control_converts_ngvd29_ngs_heights():
+    """An NGVD29 mark is re-targeted through PROJ's NGVD29 -> NAVD88
+    operation (+0.918 m at Denver), not used as NAVD88."""
+    ctl = _ngs_marks(["NAVD 88", "NGVD 29"])
+    out, _ = transform_control(ctl, "EPSG:6342+5703",
+                               aoi_bounds_4326=(-105.1, 39.6, -104.9, 39.8))
+    assert out["h_ell"].iloc[0] == pytest.approx(1600.0)
+    assert out["h_ell"].iloc[1] == pytest.approx(1600.918, abs=0.01)
+
+
+def test_transform_control_local_datum_target_uses_native_heights():
+    """Puerto Rico, target on PRVD02: PROJ has no NAVD88 operation there,
+    so the landing chain (EPSG:6318+5703) cannot reach the target. Positions
+    move horizontally and heights come from each row's native frame: the
+    PRVD02 mark keeps its height, the NAVD88-labelled one gets NaN. This
+    used to stop the run with NoTransformPathError."""
+    lon, lat = -66.1, 18.42
+    ctl = _ngs_marks(["PRVD02", "NAVD 88"], lon=lon, lat=lat, h=5.0)
+    tgt = "EPSG:6318+6641"
+    out, info = transform_control(ctl, tgt,
+                                  aoi_bounds_4326=(lon - .1, lat - .1, lon + .1, lat + .1))
+    assert out["h_ell"].iloc[0] == pytest.approx(5.0)
+    assert np.isnan(out["h_ell"].iloc[1])
+    assert "no operation from the declared source vertical" in info["vertical_note"]

@@ -663,12 +663,21 @@ def _plane_tif_nad83(tmp_path, name="plane_n83.tif"):
     return path
 
 
+def _move_to_seattle(path):
+    """Shift a UTM 10N test raster from the equator (x 50 m, y 40 m, where
+    NAVD88 is not defined) to Seattle (47.4 N, 122.3 W): the --vdatum
+    check refuses a vertical that PROJ cannot use over the footprint."""
+    with rasterio.open(path, "r+") as dst:
+        dst.transform = Affine(1.0, 0.0, 550000.0, 0.0, -1.0, 5250000.0)
+    return path
+
+
 def test_vdatum_target_crs_helper(tmp_path):
     """--vdatum resolver: product 2D horizontal + vertical spec -> 3D target."""
     import pyproj
 
     from groundcontrol.cli import _vdatum_target_crs
-    dsm = _plane_tif_nad83(tmp_path)
+    dsm = _move_to_seattle(_plane_tif_nad83(tmp_path))
     c = pyproj.CRS(_vdatum_target_crs({"DSM": dsm}, "ellipsoid"))
     assert len(c.axis_info) == 3
     assert [a.direction for a in c.axis_info] == ["east", "north", "up"]
@@ -774,7 +783,7 @@ def test_vdatum_refuses_wgs84_ensemble_and_offers_realizations(tmp_path, monkeyp
 
     from groundcontrol.cli import _vdatum_target_crs
     from groundcontrol.geodesy import build_utm_itrf2014_3d
-    ens = _plane_tif_wgs84(tmp_path)
+    ens = _move_to_seattle(_plane_tif_wgs84(tmp_path))
     with pytest.raises(ValueError, match="ENSEMBLE.*realization"):
         _vdatum_target_crs({"DSM": ens}, "ellipsoid")
     # an ORTHOMETRIC vertical on an ensemble grid auto-rebases the

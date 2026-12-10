@@ -328,8 +328,9 @@ VDATUM_PRESETS = {
 #: the note is printed at resolve time so the assumption is on the record.
 _PRESET_NOTES = {
     "3dep": "NAVD88 orthometric as delivered (CONUS, GEOID18 in the "
-            "transform chain; Alaska, GEOID12B; the NSRS 2022 modernization "
-            "will change this) [as of 2026-08]",
+            "transform chain; Alaska, GEOID12B; elsewhere the datum is set "
+            "per project and this preset is refused; the NSRS 2022 "
+            "modernization will change this) [as of 2026-08]",
     "cop30": "Copernicus GLO-30/90: EGM2008 heights, grid rebased to "
              "ITRF2014 [as of 2026-08]",
     "srtm": "SRTM v3 (GL1/GL3): EGM96 heights, grid rebased to ITRF2014; "
@@ -401,18 +402,26 @@ def _vdatum_target_crs(products, vdatum):
     import pyproj
     import rasterio
 
+    from rasterio.warp import transform_bounds
+
     from groundcontrol.assess import has_vertical_axis
-    from groundcontrol.geodesy import with_vdatum
+    from groundcontrol.geodesy import check_vertical_reachable, with_vdatum
     key = vdatum.strip().lower()
+    label = f"--vdatum {vdatum.strip()}"
     if key in VDATUM_PRESETS:
+        label = f"--vdatum {key} ({VDATUM_PRESETS[key]})"
         print(f"--vdatum preset '{key}' -> {VDATUM_PRESETS[key]} "
               f"({_PRESET_NOTES[key]})", file=sys.stderr)
         vdatum = VDATUM_PRESETS[key]
     seen = {}
     non_meter = {}
+    footprints = []
     for name, path in products.items():
         with rasterio.open(path) as src:
             crs = src.crs
+            if crs is not None:
+                footprints.append(transform_bounds(crs, "EPSG:4326",
+                                                   *src.bounds))
         if crs is None:
             raise ValueError(f"--vdatum: product {name}={path} has no CRS "
                              "to attach the vertical datum to; pass the "
@@ -452,6 +461,15 @@ def _vdatum_target_crs(products, vdatum):
             raise ValueError("--vdatum: products declare different "
                              f"horizontal CRSs {names}; pass --target-crs")
     out = with_vdatum(first, vdatum)
+    # the vertical must be usable where the products are: NAVD88 has no
+    # geoid operation in Hawaii, Puerto Rico or the Pacific territories,
+    # and a target built on it there compared control in another height
+    # datum, or with no geoid step, as if it were NAVD88
+    w = min(b[0] for b in footprints)
+    s = min(b[1] for b in footprints)
+    e = max(b[2] for b in footprints)
+    n = max(b[3] for b in footprints)
+    check_vertical_reachable(out, (w, s, e, n), label=label)
     print(f"target CRS: {out.name} (product horizontal + --vdatum "
           f"{vdatum})", file=sys.stderr)
     if non_meter:

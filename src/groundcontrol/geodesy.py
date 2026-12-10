@@ -499,6 +499,104 @@ def with_vdatum(horizontal, vdatum: str) -> CRS:
     return CompoundCRS(name=f"{h.name} + {v.name}", components=[h, v])
 
 
+def _height_operation_exists(geodetic_2d: CRS, vertical: CRS,
+                             aoi: AreaOfInterest) -> bool:
+    """True when PROJ has a non-ballpark operation from ellipsoidal heights
+    on ``geodetic_2d`` to ``vertical`` heights over ``aoi``: one it can
+    run, or one whose only problem is grid files that PROJ can download
+    (each has a URL). EPSG's ``WGS 84 to MSL height (1)``, for example,
+    needs an EGM2008 grid that PROJ does not distribute, so it does not
+    count."""
+    from pyproj.crs import CompoundCRS
+    compound = CompoundCRS(name=f"{geodetic_2d.name} + {vertical.name}",
+                           components=[geodetic_2d, vertical])
+    try:
+        tg = TransformerGroup(geodetic_2d.to_3d(), compound, always_xy=True,
+                              area_of_interest=aoi, allow_ballpark=False)
+    except pyproj.exceptions.ProjError:
+        return False
+    if tg.transformers:
+        return True
+    return any(op.grids and all(g.available or g.url for g in op.grids)
+               for op in tg.unavailable_operations)
+
+
+def local_vertical_crs(geodetic_2d, aoi_bounds) -> list[tuple[str, str]]:
+    """Gravity-related vertical CRSs that PROJ can relate to ellipsoidal
+    heights on ``geodetic_2d`` over ``aoi_bounds`` (west, south, east,
+    north, degrees), as ``("EPSG:<code>", name)`` pairs.
+
+    EPSG vertical CRSs whose area of use spans 180° of longitude or more
+    (EGM96, EGM2008, MSL) are left out: they are defined almost
+    everywhere and say nothing about the datum of a regional product.
+    Depth CRSs and deprecated codes are left out too.
+    """
+    from pyproj.database import query_crs_info
+    from pyproj.enums import PJType
+
+    geodetic_2d = CRS.from_user_input(geodetic_2d)
+    w, s, e, n = aoi_bounds
+    aoi = AreaOfInterest(w, s, e, n)
+    found = []
+    for info in query_crs_info(auth_name="EPSG", pj_types=PJType.VERTICAL_CRS,
+                               area_of_interest=aoi, contains=True,
+                               allow_deprecated=False):
+        a = info.area_of_use
+        if a is None:
+            continue
+        span = a.east - a.west if a.east > a.west else a.east + 360 - a.west
+        if span >= 180:
+            continue
+        v = CRS.from_epsg(int(info.code))
+        if any(ax.direction.lower() == "down" for ax in v.axis_info):
+            continue
+        if _height_operation_exists(geodetic_2d, v, aoi):
+            found.append((f"EPSG:{info.code}", info.name))
+    return found
+
+
+def check_vertical_reachable(target, aoi_bounds, *, label=None) -> None:
+    """Raise ``ValueError`` when PROJ cannot relate the gravity-related
+    heights of ``target`` to ellipsoidal heights over ``aoi_bounds``
+    (west, south, east, north, degrees).
+
+    Control heights reach a product's frame through such an operation. A
+    vertical CRS used outside the region where it is defined has none
+    (NAVD88 in Hawaii or Puerto Rico), and a target built on it would
+    compare control in another height datum, or with no geoid step, as if
+    it were on the target datum. The error lists the regional vertical
+    CRSs that PROJ can use over ``aoi_bounds``
+    (:func:`local_vertical_crs`). A target with no gravity-related
+    vertical (ellipsoidal heights) passes.
+    """
+    target = CRS.from_user_input(target)
+    vertical = next((c for c in (target.sub_crs_list or [])
+                     if c.is_vertical), None)
+    if vertical is None:
+        return
+    horizontal = next(c for c in target.sub_crs_list if not c.is_vertical)
+    geodetic_2d = horizontal.geodetic_crs
+    w, s, e, n = aoi_bounds
+    if _height_operation_exists(geodetic_2d, vertical,
+                                AreaOfInterest(w, s, e, n)):
+        return
+    local = local_vertical_crs(geodetic_2d, aoi_bounds)
+    where = f"longitude {w:.2f} to {e:.2f}, latitude {s:.2f} to {n:.2f}"
+    if local:
+        alt = ("Vertical CRSs PROJ can use here: "
+               + ", ".join(f"{c} ({nm})" for c, nm in local)
+               + ". If the product's heights are on one of them, pass it "
+               "instead.")
+    else:
+        alt = ("EPSG defines no regional vertical CRS that PROJ can use "
+               "here; pass the product's full 3D frame with --target-crs.")
+    raise ValueError(
+        f"{label or vertical.name}: PROJ has no operation between "
+        f"{vertical.name} and ellipsoidal heights on {geodetic_2d.name} "
+        f"over the product ({where}), so control heights cannot be placed "
+        f"on {vertical.name} there. {alt}")
+
+
 def build_utm_target(utm_epsg: int, output_datum: str = "wgs84_g2139") -> tuple[CRS, str]:
     """Auto-target 3D UTM CRS and its canonical WKT basename for a UTM zone
     and a selectable output datum realization.

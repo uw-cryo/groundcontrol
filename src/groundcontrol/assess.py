@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from groundcontrol.crs import get_transformer
+from groundcontrol.crs import NoTransformPathError, get_transformer
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -280,7 +280,29 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
             "EGM2008).")
     if aoi_bounds_4326 is None:
         aoi_bounds_4326 = tuple(control.to_crs("EPSG:4326").total_bounds)
-    t = get_transformer(src, target_crs, aoi_bounds_4326=aoi_bounds_4326)
+    src_heights_ok = True
+    try:
+        t = get_transformer(src, target_crs, aoi_bounds_4326=aoi_bounds_4326)
+    except NoTransformPathError as exc:
+        # PROJ has NO operation (not one that lacks a grid, which stays a
+        # hard error) between the declared source's vertical and the
+        # target's over this AOI: NAVD88 -> PRVD02 in Puerto Rico. Move
+        # positions with the horizontal members and take heights only from
+        # each row's native frame below (an NGS PRVD02 mark carries
+        # +6641); a row without one gets h_ell = NaN.
+        src_c = pyproj.CRS(src)
+        if (exc.diagnostics.get("unavailable_operations")
+                or not (src_c.is_compound and tgt.is_compound)):
+            raise
+        t = get_transformer(src_c.sub_crs_list[0], tgt.sub_crs_list[0],
+                            aoi_bounds_4326=aoi_bounds_4326)
+        src_heights_ok = False
+        logger.warning(
+            "transform_control: PROJ has no operation from %s to %s here; "
+            "positions move with %s, and heights come only from each "
+            "row's native frame (rows without one get h_ell = NaN)",
+            src_c.sub_crs_list[1].name, tgt.sub_crs_list[1].name,
+            t.description)
     H = control["height"].to_numpy(dtype="float64")
     # per-row VERTICAL compatibility (2026-08-30, found when ngl joined the
     # default sources): the declared source chain is valid only for rows
@@ -361,6 +383,10 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
             if incompat.any():
                 H = H.copy()
                 H[incompat.to_numpy(dtype=bool)] = np.nan
+    if not src_heights_ok:
+        # no row's height can use the declared source chain
+        incompat = pd.Series(True, index=control.index)
+        H = np.full(len(control), np.nan)
     E, N, h_ell, _ = t.transform(
         control.geometry.x.to_numpy(dtype="float64"),
         control.geometry.y.to_numpy(dtype="float64"),
@@ -458,7 +484,14 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
                             "native %s (chain: %s)", int(usable.sum()), ncrs,
                             t2.description)
         n_vert_excluded = int(incompat.sum()) - n_vert_native
-        if incompat.any():
+        if not src_heights_ok:
+            vert_note = (
+                f"no operation from the declared source vertical to the "
+                f"target's here: {n_vert_native} of {len(control)} row(s) "
+                f"re-targeted from native 3D coordinates through their own "
+                f"chain, {n_vert_excluded} left with h_ell=NaN.")
+            logger.warning("transform_control: %s", vert_note)
+        elif incompat.any():
             # NA rows are now refused (never guessed), so the note's value
             # list must survive NA: sorted() raises on pd.NA comparison
             vc_bad = control.loc[incompat, "vertical_crs"].astype("string")

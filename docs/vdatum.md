@@ -75,6 +75,28 @@ Northern Mariana Islands, American Samoa and Hawaii, NGS and FAA control
 also stop at landing: the default landing frame, `EPSG:6318`, has no
 operation to NAD83(MA11) or NAD83(PA11).
 
+## Plain NAD83 (EPSG:4269)
+
+USGS 3DEP seamless DEMs (1 and 1/3 arc-second) carry a 2D `EPSG:4269`
+("NAD83") CRS, and their metadata gives the horizontal datum only as "North
+American Datum of 1983". The
+[seamless DEM specification](https://pubs.usgs.gov/tm/11b9/tm11B9.pdf)
+(TM 11-B9, 2017, "Spatial Reference System") says the datum realization
+differs across the source collections in the product, and that the metadata
+shall identify it for each tile.
+
+PROJ reads `EPSG:4269` as NAD83(1986), so control, landed on NAD83(2011),
+is moved by the NADCON5 shift between the two: 0.07 m at Boston, 0.24 m at
+Atlanta, 0.41 m at Las Vegas, 0.82 m at Anchorage and 0.84 m at San
+Francisco. Heights do not change. `groundcontrol-assess` keeps the label and
+prints a warning with the shift at the products' center. If you know the
+realization of the source data, pass the full frame with `--target-crs`
+(for NAD83(2011): `EPSG:6318+5703`).
+
+On a 1/3 arc-second tile near Atlanta with 85 NGS marks, declaring the
+product as NAD83(2011) instead of `EPSG:4269` changed dz by 0.004 m at the
+median and 0.105 m at most.
+
 ## Presets are dated snapshots
 
 Every preset records the **source-delivery default as of the date in its

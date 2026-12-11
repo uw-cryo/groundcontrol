@@ -490,6 +490,63 @@ def _vdatum_target_crs(products, vdatum):
     return out.to_wkt()
 
 
+#: TM 11-B9, "Spatial Reference System": the seamless DEMs' NAD83
+#: realization differs across their source collections
+SEAMLESS_DEM_SPEC_URL = "https://pubs.usgs.gov/tm/11b9/tm11B9.pdf"
+
+
+def _warn_bare_nad83(target_crs, products):
+    """Warn when the target's horizontal is plain NAD83 (EPSG:4269 and its
+    projections), which names no realization. PROJ treats it as
+    NAD83(1986) and moves control (landed on NAD83(2011)) by the NADCON5
+    shift between the two (0.07 to 0.84 m at ten sites in CONUS and
+    Alaska). USGS
+    3DEP seamless DEMs carry this label, but their specification says the
+    realization differs across the source collections in the product, and
+    the tile metadata names none. The warning gives the shift at the
+    products' center; nothing about the run changes."""
+    import pyproj
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    from groundcontrol.crs import nad83_realization, realization_shift
+    crs = pyproj.CRS.from_user_input(target_crs)
+    try:
+        r = nad83_realization(crs)
+    except ValueError:
+        return
+    if r is None or not r.bare:
+        return
+    boxes = []
+    for path in products.values():
+        with rasterio.open(path) as src:
+            if src.crs is not None:
+                boxes.append(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
+    shift = "an unknown amount (the NADCON5 shift could not be computed here)"
+    if boxes:
+        w = min(b[0] for b in boxes)
+        s = min(b[1] for b in boxes)
+        e = max(b[2] for b in boxes)
+        n = max(b[3] for b in boxes)
+        lon, lat = (w + e) / 2, (s + n) / 2
+        try:
+            rs = realization_shift([lon], [lat], "NAD83(1986)",
+                                   aoi_bounds_4326=(w, s, e, n))
+            shift = f"{float(rs.magnitude[0]):.2f} m at the products' center"
+        except Exception:   # a missing grid or an area NADCON5 does not cover
+            pass
+    print("warning: the target's horizontal datum is plain NAD83 "
+          f"({r.datum_name}), which names no realization. PROJ treats it "
+          "as NAD83(1986) and moves control from NAD83(2011) by the "
+          f"NADCON5 shift between the two: {shift}. If the product is on "
+          "another realization, control positions are off by up to that "
+          "much (heights are unaffected). USGS 3DEP seamless DEMs carry "
+          "this label, and their specification says the realization "
+          f"differs across source collections ({SEAMLESS_DEM_SPEC_URL}, "
+          '"Spatial Reference System"). If you know the realization, pass '
+          "the full frame with --target-crs.", file=sys.stderr)
+
+
 def _embedded_target_crs(products):
     """--target-crs default: the products' own CRS, accepted ONLY when it
     declares the height datum (compound or 3D) and every product agrees;
@@ -1029,6 +1086,7 @@ def assess_dem_main(argv=None) -> int:
         target_crs = _preflight(_vdatum_target_crs, products, args.vdatum)
     if target_crs is None:
         target_crs = _embedded_target_crs(products)
+    _warn_bare_nad83(target_crs, products)
     # explicit landing override (the fetch CLI's flag): validated here;
     # the AUTO derivation happens after the AOI is resolved — the landing
     # is a property of WHERE the AOI is, never of the target frame (a

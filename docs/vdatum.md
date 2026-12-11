@@ -77,25 +77,33 @@ operation to NAD83(MA11) or NAD83(PA11).
 
 ## Plain NAD83 (EPSG:4269)
 
-USGS 3DEP seamless DEMs (1 and 1/3 arc-second) carry a 2D `EPSG:4269`
-("NAD83") CRS, and their metadata gives the horizontal datum only as "North
-American Datum of 1983". The
+The two USGS 3DEP seamless tiles checked on 2026-12-10,
+`USGS_13_n34w085` (1/3 arc-second) and `USGS_1_n37w116` (1 arc-second),
+carry a 2D `EPSG:4269` ("NAD83") CRS, and their metadata gives the
+horizontal datum only as "North American Datum of 1983". The metadata
+abstract says the seamless data "are processed to a common coordinate
+system" in conformance with NAD 83. The
 [seamless DEM specification](https://pubs.usgs.gov/tm/11b9/tm11B9.pdf)
-(TM 11-B9, 2017, "Spatial Reference System") says the datum realization
-differs across the source collections in the product, and that the metadata
-shall identify it for each tile.
+(TM 11-B9, 2017, section "Spatial Reference System";
+[Wayback copy](https://web.archive.org/web/20261118234238/https://pubs.usgs.gov/tm/11b9/tm11B9.pdf))
+says that as realizations of datum and geoid models are updated, "these
+references will differ across component collections within the overall
+seamless DEM products", and that the metadata "shall identify the datum
+realization and specific geoid model for each tile". The metadata of the
+two tiles does not.
 
 PROJ reads `EPSG:4269` as NAD83(1986), so control, landed on NAD83(2011),
-is moved by the NADCON5 shift between the two: 0.07 m at Boston, 0.24 m at
-Atlanta, 0.41 m at Las Vegas, 0.82 m at Anchorage and 0.84 m at San
-Francisco. Heights do not change. `groundcontrol-assess` keeps the label and
-prints a warning with the shift at the products' center. If you know the
-realization of the source data, pass the full frame with `--target-crs`
-(for NAD83(2011): `EPSG:6318+5703`).
+is moved by the NADCON5 shift between the two (PROJ 9.7.1, 2026-12-10):
+0.07 m at Boston, 0.24 m at Atlanta, 0.41 m at Las Vegas, 0.82 m at
+Anchorage and 0.84 m at San Francisco. Heights do not change.
+`groundcontrol-assess` keeps the label and prints a warning with the shift
+at the products' center. If you know the realization of the source data,
+pass the full frame with `--target-crs` (for NAD83(2011):
+`EPSG:6318+5703`).
 
-On a 1/3 arc-second tile near Atlanta with 85 NGS marks, declaring the
-product as NAD83(2011) instead of `EPSG:4269` changed dz by 0.004 m at the
-median and 0.105 m at most.
+On a subset of `USGS_13_n34w085` near Atlanta with 85 NGS marks (PROJ
+9.7.1, 2026-12-10), declaring the product as NAD83(2011) instead of
+`EPSG:4269` changed dz by 0.004 m at the median and 0.105 m at most.
 
 ## Presets are dated snapshots
 

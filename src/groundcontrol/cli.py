@@ -500,11 +500,12 @@ def _warn_bare_nad83(target_crs, products):
     projections), which names no realization. PROJ treats it as
     NAD83(1986) and moves control (landed on NAD83(2011)) by the NADCON5
     shift between the two (0.07 to 0.84 m at ten sites in CONUS and
-    Alaska). USGS
-    3DEP seamless DEMs carry this label, but their specification says the
-    realization differs across the source collections in the product, and
-    the tile metadata names none. The warning gives the shift at the
-    products' center; nothing about the run changes."""
+    Alaska). USGS 3DEP seamless DEM tiles can carry this label (two
+    checked, 2026-12-10), while their specification (TM 11-B9, "Spatial
+    Reference System") says the realization differs across the source
+    collections in the product; the metadata of those tiles names none.
+    The warning gives the shift at the products' center; nothing about the
+    run changes."""
     import pyproj
     import rasterio
     from rasterio.warp import transform_bounds
@@ -540,8 +541,9 @@ def _warn_bare_nad83(target_crs, products):
           "as NAD83(1986) and moves control from NAD83(2011) by the "
           f"NADCON5 shift between the two: {shift}. If the product is on "
           "another realization, control positions are off by up to that "
-          "much (heights are unaffected). USGS 3DEP seamless DEMs carry "
-          "this label, and their specification says the realization "
+          "much (heights are unaffected). USGS 3DEP seamless DEM tiles "
+          "can carry this label, and their specification says the "
+          "realization "
           f"differs across source collections ({SEAMLESS_DEM_SPEC_URL}, "
           '"Spatial Reference System"). If you know the realization, pass '
           "the full frame with --target-crs.", file=sys.stderr)

@@ -1123,8 +1123,8 @@ def test_warn_bare_nad83_names_the_shift(tmp_path, monkeypatch, capsys):
     dem = _geog_tif(tmp_path, 4269, "seamless.tif")
     _warn_bare_nad83("EPSG:4269+5703", {"DEM": dem})
     err = capsys.readouterr().err
-    assert "plain NAD83" in err and "0.22 m at the products' center" in err
-    assert "tm11B9.pdf" in err
+    assert "plain NAD83" in err and "0.22 m from NAD83(2011) here" in err
+    assert 'docs/vdatum.md, "Plain NAD83 (EPSG:4269)"' in err
     assert calls and calls[0][2] == "NAD83(1986)"
     _warn_bare_nad83("EPSG:6318+5703", {"DEM": _geog_tif(tmp_path, 6318, "n2011.tif")})
     _warn_bare_nad83("EPSG:4326+3855", {"DEM": dem})
@@ -1142,4 +1142,4 @@ def test_warn_bare_nad83_survives_missing_shift(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(gc_crs, "realization_shift", boom)
     _warn_bare_nad83("EPSG:4269+5703", {"DEM": _geog_tif(tmp_path, 4269, "s.tif")})
-    assert "an unknown amount" in capsys.readouterr().err
+    assert "an unknown distance" in capsys.readouterr().err

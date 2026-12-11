@@ -490,11 +490,6 @@ def _vdatum_target_crs(products, vdatum):
     return out.to_wkt()
 
 
-#: TM 11-B9, "Spatial Reference System": the seamless DEMs' NAD83
-#: realization differs across their source collections
-SEAMLESS_DEM_SPEC_URL = "https://pubs.usgs.gov/tm/11b9/tm11B9.pdf"
-
-
 def _warn_bare_nad83(target_crs, products):
     """Warn when the target's horizontal is plain NAD83 (EPSG:4269 and its
     projections), which names no realization. PROJ treats it as
@@ -523,7 +518,7 @@ def _warn_bare_nad83(target_crs, products):
         with rasterio.open(path) as src:
             if src.crs is not None:
                 boxes.append(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
-    shift = "an unknown amount (the NADCON5 shift could not be computed here)"
+    dist, why = "an unknown distance", " (the NADCON5 shift could not be computed)"
     if boxes:
         w = min(b[0] for b in boxes)
         s = min(b[1] for b in boxes)
@@ -533,20 +528,16 @@ def _warn_bare_nad83(target_crs, products):
         try:
             rs = realization_shift([lon], [lat], "NAD83(1986)",
                                    aoi_bounds_4326=(w, s, e, n))
-            shift = f"{float(rs.magnitude[0]):.2f} m at the products' center"
+            dist, why = f"{float(rs.magnitude[0]):.2f} m", ""
         except Exception:   # a missing grid or an area NADCON5 does not cover
             pass
     print("warning: the target's horizontal datum is plain NAD83 "
           f"({r.datum_name}), which names no realization. PROJ treats it "
-          "as NAD83(1986) and moves control from NAD83(2011) by the "
-          f"NADCON5 shift between the two: {shift}. If the product is on "
-          "another realization, control positions are off by up to that "
-          "much (heights are unaffected). USGS 3DEP seamless DEM tiles "
-          "can carry this label, and their specification says the "
-          "realization "
-          f"differs across source collections ({SEAMLESS_DEM_SPEC_URL}, "
-          '"Spatial Reference System"). If you know the realization, pass '
-          "the full frame with --target-crs.", file=sys.stderr)
+          f"as NAD83(1986), which is {dist} from NAD83(2011) here{why}, so "
+          "control positions may be off by up to that much (heights are "
+          "unaffected). If you know the realization, pass the full frame "
+          'with --target-crs. See docs/vdatum.md, "Plain NAD83 (EPSG:4269)".',
+          file=sys.stderr)
 
 
 def _embedded_target_crs(products):

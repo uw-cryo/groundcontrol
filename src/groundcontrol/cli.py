@@ -492,15 +492,10 @@ def _vdatum_target_crs(products, vdatum):
 
 def _warn_bare_nad83(target_crs, products):
     """Warn when the target's horizontal is plain NAD83 (EPSG:4269 and its
-    projections), which names no realization. PROJ treats it as
-    NAD83(1986) and moves control (landed on NAD83(2011)) by the NADCON5
-    shift between the two (0.07 to 0.84 m at ten sites in CONUS and
-    Alaska). USGS 3DEP seamless DEM tiles can carry this label (two
-    checked, 2026-12-10), while their specification (TM 11-B9, "Spatial
-    Reference System") says the realization differs across the source
-    collections in the product; the metadata of those tiles names none.
-    The warning gives the shift at the products' center; nothing about the
-    run changes."""
+    projections), which names no realization; the warning gives the
+    NAD83(1986)-(2011) shift at the products' center. Nothing about the run
+    changes. Why, and the 3DEP case: docs/vdatum.md, "Plain NAD83
+    (EPSG:4269)"."""
     import pyproj
     import rasterio
     from rasterio.warp import transform_bounds

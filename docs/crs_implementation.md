@@ -125,8 +125,8 @@ out = t.transform(x, y, h, tt, errcheck=True)     # only_best failures return in
 - **A route PROJ states as 1 m or worse, or with no accuracy, or a null operation between two
   different datums, gets a warning** (`get_transformer`, so every caller): the route is used, and
   the warning names it and why. A route with no stated accuracy warns only when it changes the
-  horizontal or vertical datum: PROJ 9.9 states none (-1) for a projection or unit change, where
-  PROJ 9.7 states 0 m. Measured on PROJ 9.7.1 and 9.9.0, with the same results (2026-12-11):
+  horizontal or vertical datum: PROJ 9.9.0 states none (-1) for a projection or unit change.
+  Measured on PROJ 9.9.0 (2026-12-11):
   - NAD83(2011) 3D to WGS 84 (G1150) 3D: a null operation of stated accuracy 4 m.
   - NAD83(2011) + NAVD88 to WGS 84 (G1150) 3D: 3.14 m, through the WGS 84 ensemble.
   - NAD83(2011) + NAVD88 to ITRF2014 + EGM96 height (the `srtm` and `nasadem` targets): 11.735 m,

@@ -93,7 +93,7 @@ realization and specific geoid model for each tile". The metadata of the
 two tiles does not.
 
 PROJ reads `EPSG:4269` as NAD83(1986), so control, landed on NAD83(2011),
-is moved by the NADCON5 shift between the two (PROJ 9.7.1, 2026-12-10):
+is moved by the NADCON5 shift between the two (PROJ 9.9.0, 2026-12-11):
 0.07 m at Boston, 0.24 m at Atlanta, 0.41 m at Las Vegas, 0.82 m at
 Anchorage and 0.84 m at San Francisco. Heights do not change.
 `groundcontrol-assess` keeps the label and prints a warning with the shift
@@ -102,7 +102,7 @@ pass the full frame with `--target-crs` (for NAD83(2011):
 `EPSG:6318+5703`).
 
 On a subset of `USGS_13_n34w085` near Atlanta with 85 NGS marks (PROJ
-9.7.1, 2026-12-10), declaring the product as NAD83(2011) instead of
+9.9.0, 2026-12-11), declaring the product as NAD83(2011) instead of
 `EPSG:4269` changed dz by 0.004 m at the median and 0.105 m at most.
 
 ## Presets are dated snapshots

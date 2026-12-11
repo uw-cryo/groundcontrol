@@ -626,10 +626,10 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
 
     The pinned pipeline is projinfo's top-ranked operation for the CRSs as
     declared, so it does not correct a source declared on the wrong datum.
-    At Las Vegas on PROJ 9.7.1, EPSG:3857 + NAVD88 to an ITRF2008 UTM target
+    At Las Vegas on PROJ 9.9.0, EPSG:3857 + NAVD88 to an ITRF2008 UTM target
     pins two Helmerts and the GEOID03 grid, and 3D EPSG:3857 to a G1674 UTM
     target pins no Helmert; Pseudo-Mercator on NAD83(2011) + NAVD88 pins
-    one Helmert and ``us_noaa_g2018u0.tif`` on both targets (2026-12-09).
+    one Helmert and ``us_noaa_g2018u0.tif`` on both targets (2026-12-11).
     Declare the source on its true datum, and name the expected grid in
     ``require_substrings`` so that another route raises.
 

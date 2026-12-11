@@ -490,6 +490,51 @@ def _vdatum_target_crs(products, vdatum):
     return out.to_wkt()
 
 
+def _warn_bare_nad83(target_crs, products):
+    """Warn when the target's horizontal is plain NAD83 (EPSG:4269 and its
+    projections), which names no realization; the warning gives the
+    NAD83(1986)-(2011) shift at the products' center. Nothing about the run
+    changes. Why, and the 3DEP case: docs/vdatum.md, "Plain NAD83
+    (EPSG:4269)"."""
+    import pyproj
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    from groundcontrol.crs import nad83_realization, realization_shift
+    crs = pyproj.CRS.from_user_input(target_crs)
+    try:
+        r = nad83_realization(crs)
+    except ValueError:
+        return
+    if r is None or not r.bare:
+        return
+    boxes = []
+    for path in products.values():
+        with rasterio.open(path) as src:
+            if src.crs is not None:
+                boxes.append(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
+    dist, why = "an unknown distance", " (the NADCON5 shift could not be computed)"
+    if boxes:
+        w = min(b[0] for b in boxes)
+        s = min(b[1] for b in boxes)
+        e = max(b[2] for b in boxes)
+        n = max(b[3] for b in boxes)
+        lon, lat = (w + e) / 2, (s + n) / 2
+        try:
+            rs = realization_shift([lon], [lat], "NAD83(1986)",
+                                   aoi_bounds_4326=(w, s, e, n))
+            dist, why = f"{float(rs.magnitude[0]):.2f} m", ""
+        except Exception:   # a missing grid or an area NADCON5 does not cover
+            pass
+    print("warning: the target's horizontal datum is plain NAD83 "
+          f"({r.datum_name}), which names no realization. PROJ treats it "
+          f"as NAD83(1986), which is {dist} from NAD83(2011) here{why}, so "
+          "control positions may be off by up to that much (heights are "
+          "unaffected). If you know the realization, pass the full frame "
+          'with --target-crs. See docs/vdatum.md, "Plain NAD83 (EPSG:4269)".',
+          file=sys.stderr)
+
+
 def _embedded_target_crs(products):
     """--target-crs default: the products' own CRS, accepted ONLY when it
     declares the height datum (compound or 3D) and every product agrees;
@@ -1029,6 +1074,7 @@ def assess_dem_main(argv=None) -> int:
         target_crs = _preflight(_vdatum_target_crs, products, args.vdatum)
     if target_crs is None:
         target_crs = _embedded_target_crs(products)
+    _warn_bare_nad83(target_crs, products)
     # explicit landing override (the fetch CLI's flag): validated here;
     # the AUTO derivation happens after the AOI is resolved — the landing
     # is a property of WHERE the AOI is, never of the target frame (a

@@ -1093,3 +1093,53 @@ def test_default_site_name_common_prefix_cuts_to_separator():
     # prefix with no separator at all degrades to the first stem, never "D"
     assert _default_site_name({
         "DSM": "/d/DSM_mos.tif", "DTM": "/d/DTM_mos.tif"}) == "DSM_mos"
+
+
+def _geog_tif(tmp_path, epsg, name):
+    """A small flat raster in a geographic CRS near Atlanta."""
+    path = tmp_path / name
+    with rasterio.open(path, "w", driver="GTiff", height=10, width=10, count=1,
+                       dtype="float32", crs=f"EPSG:{epsg}",
+                       transform=Affine(0.001, 0.0, -84.45, 0.0, -0.001, 33.65)) as dst:
+        dst.write(np.full((10, 10), 300.0, dtype="float32"), 1)
+    return str(path)
+
+
+def test_warn_bare_nad83_names_the_shift(tmp_path, monkeypatch, capsys):
+    """Plain NAD83 (EPSG:4269, as on USGS 3DEP seamless DEMs) gets a warning
+    with the NAD83(1986)-(2011) shift at the products' center; NAD83(2011)
+    gets none."""
+    from groundcontrol import crs as gc_crs
+    from groundcontrol.cli import _warn_bare_nad83
+
+    calls = []
+
+    def fake_shift(lon, lat, frm, **kw):
+        calls.append((lon, lat, frm))
+        return gc_crs.RealizationShift(np.array([0.2]), np.array([0.1]), frm,
+                                       "NAD83(2011)", "fake", "", 0.2)
+
+    monkeypatch.setattr(gc_crs, "realization_shift", fake_shift)
+    dem = _geog_tif(tmp_path, 4269, "seamless.tif")
+    _warn_bare_nad83("EPSG:4269+5703", {"DEM": dem})
+    err = capsys.readouterr().err
+    assert "plain NAD83" in err and "0.22 m from NAD83(2011) here" in err
+    assert 'docs/vdatum.md, "Plain NAD83 (EPSG:4269)"' in err
+    assert calls and calls[0][2] == "NAD83(1986)"
+    _warn_bare_nad83("EPSG:6318+5703", {"DEM": _geog_tif(tmp_path, 6318, "n2011.tif")})
+    _warn_bare_nad83("EPSG:4326+3855", {"DEM": dem})
+    assert capsys.readouterr().err == ""
+
+
+def test_warn_bare_nad83_survives_missing_shift(tmp_path, monkeypatch, capsys):
+    """No grid for the shift: the warning still prints, without a number."""
+    from groundcontrol import crs as gc_crs
+    from groundcontrol.cli import _warn_bare_nad83
+    from groundcontrol.crs import NoTransformPathError
+
+    def boom(*a, **k):
+        raise NoTransformPathError("no grid")
+
+    monkeypatch.setattr(gc_crs, "realization_shift", boom)
+    _warn_bare_nad83("EPSG:4269+5703", {"DEM": _geog_tif(tmp_path, 4269, "s.tif")})
+    assert "an unknown distance" in capsys.readouterr().err

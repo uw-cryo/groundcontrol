@@ -124,7 +124,9 @@ out = t.transform(x, y, h, tt, errcheck=True)     # only_best failures return in
   realization pairs are unaffected.
 - **A route PROJ states as 1 m or worse, or with no accuracy, or a null operation between two
   different datums, gets a warning** (`get_transformer`, so every caller): the route is used, and
-  the warning names it and why. Measured on PROJ 9.7.1 (2026-12-11):
+  the warning names it and why. A route with no stated accuracy warns only when it changes the
+  horizontal or vertical datum: PROJ 9.9 states none (-1) for a projection or unit change, where
+  PROJ 9.7 states 0 m. Measured on PROJ 9.7.1 and 9.9.0, with the same results (2026-12-11):
   - NAD83(2011) 3D to WGS 84 (G1150) 3D: a null operation of stated accuracy 4 m.
   - NAD83(2011) + NAVD88 to WGS 84 (G1150) 3D: 3.14 m, through the WGS 84 ensemble.
   - NAD83(2011) + NAVD88 to ITRF2014 + EGM96 height (the `srtm` and `nasadem` targets): 11.735 m,
@@ -133,7 +135,8 @@ out = t.transform(x, y, h, tt, errcheck=True)     # only_best failures return in
     to ITRF2014 Helmert at 2010.0 and EGM96 at the same point; positions agree within 3 mm.
 
   The routes groundcontrol uses for NAVD88 control into NAD83(2011), ITRF2014, WGS 84 (G1674)
-  and ITRF2014 + EGM2008 (`cop30`) targets state 0 to 0.25 m and give no warning.
+  and ITRF2014 + EGM2008 (`cop30`) targets state 0.015 to 0.148 m, or no accuracy for a
+  projection into NAD83(2011) UTM + NAVD88 (`3dep`), and give no warning.
 - **`compare_frames(a, b, epoch_a=, epoch_b=)` / `assert_same_frame(...)`** are the one definition
   of "same frame" for every consumer (the sampler here, geocalval's lattice gate, application
   guards): horizontal 2D equality, datum-blind grid identity (`grid_signature`), WGS 84 ensemble vs

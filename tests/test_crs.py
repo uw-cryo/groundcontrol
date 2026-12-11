@@ -484,8 +484,8 @@ def test_get_transformer_quiet_on_identity_and_projection():
 
 
 def test_warn_weak_route_threshold_and_unknown(caplog):
-    """Unit check of the rule on stand-in routes: 1 m or more and an
-    unknown (-1) accuracy warn; 0.2 m does not."""
+    """Unit check of the rule on stand-in routes between two datums: 1 m or
+    more and an unknown (-1, None) accuracy warn; 0.2 m does not."""
     import warnings as _w
 
     from groundcontrol.crs import LOW_ACCURACY_M, _warn_weak_route
@@ -498,5 +498,28 @@ def test_warn_weak_route_threshold_and_unknown(caplog):
     for acc, warns in ((0.2, False), (1.0, True), (11.735, True), (-1.0, True), (None, True)):
         with _w.catch_warnings(record=True) as rec:
             _w.simplefilter("always")
-            _warn_weak_route("EPSG:6318", "EPSG:6319", Route(acc))
+            _warn_weak_route("EPSG:6318", "EPSG:9000", Route(acc))
         assert bool(rec) is warns, acc
+
+
+def test_warn_weak_route_unknown_accuracy_within_one_datum_is_quiet():
+    """A projection or unit change has no accuracy: PROJ 9.9 reports -1 for
+    EPSG:6318 -> EPSG:6342, PROJ 9.7 reports 0. Neither warns; the same -1
+    across datums (horizontal or vertical) does."""
+    import warnings as _w
+
+    from groundcontrol.crs import _warn_weak_route
+
+    class Route:
+        accuracy, definition, description = -1.0, "proj=pipeline", "r"
+
+    for src, dst, warns in (("EPSG:6318", "EPSG:6342", False),
+                            ("EPSG:6318+5703", "EPSG:6342+5703", False),
+                            ("EPSG:6318+5703", "EPSG:6318+6360", False),
+                            ("EPSG:4326", "EPSG:32616", False),
+                            ("EPSG:6318", "EPSG:4269", True),
+                            ("EPSG:6318+5703", "EPSG:6318+3855", True)):
+        with _w.catch_warnings(record=True) as rec:
+            _w.simplefilter("always")
+            _warn_weak_route(src, dst, Route())
+        assert bool(rec) is warns, (src, dst)

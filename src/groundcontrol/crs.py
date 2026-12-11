@@ -412,6 +412,14 @@ def _datum_name(crs_like) -> str:
     return d.name if d is not None else h.name
 
 
+def _vertical_datum_name(crs_like) -> str | None:
+    crs = pyproj.CRS.from_user_input(crs_like)
+    for sub in (crs.sub_crs_list or []):
+        if sub.is_vertical and sub.datum is not None:
+            return sub.datum.name
+    return None
+
+
 def _warn_weak_route(source_crs, target_crs, chosen) -> None:
     """Warn (never refuse) when the selected route's stated accuracy is
     :data:`LOW_ACCURACY_M` or more, or unknown, or when the route is a null
@@ -420,14 +428,20 @@ def _warn_weak_route(source_crs, target_crs, chosen) -> None:
     that it is wrong, so the caller decides; ``require_operation`` pins a
     route. See docs/crs_implementation.md section 2."""
     acc = getattr(chosen, "accuracy", None)
+    a, b = _datum_name(source_crs), _datum_name(target_crs)
+    changes_datum = (a != b or _vertical_datum_name(source_crs)
+                     != _vertical_datum_name(target_crs))
     reasons = []
     if acc is None or acc < 0:
-        reasons.append("PROJ states no accuracy for it")
+        # a projection or unit change has no accuracy to state (PROJ 9.9
+        # reports -1 for one, PROJ 9.7 reports 0): only a route that
+        # changes a datum is suspect without one
+        if changes_datum:
+            reasons.append("PROJ states no accuracy for it")
     elif acc >= LOW_ACCURACY_M:
         reasons.append(f"its stated accuracy is {acc:g} m")
     defn = (getattr(chosen, "definition", "") or "").strip().lstrip("+")
     if defn.startswith("proj=noop"):
-        a, b = _datum_name(source_crs), _datum_name(target_crs)
         if a != b:
             reasons.append(f"it is a null operation between {a} and {b}, so "
                            "coordinates are not changed")

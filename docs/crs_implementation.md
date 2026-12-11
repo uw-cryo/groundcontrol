@@ -122,6 +122,18 @@ out = t.transform(x, y, h, tt, errcheck=True)     # only_best failures return in
   ellipsoid:<realization>` for a product); `allow_ensemble=True` accepts the null operation on the
   record for the rare case where 2 m is enough. Ensemble-vs-ensemble and realization-vs-
   realization pairs are unaffected.
+- **A route PROJ states as 1 m or worse, or with no accuracy, or a null operation between two
+  different datums, gets a warning** (`get_transformer`, so every caller): the route is used, and
+  the warning names it and why. Measured on PROJ 9.7.1 (2026-12-11):
+  - NAD83(2011) 3D to WGS 84 (G1150) 3D: a null operation of stated accuracy 4 m.
+  - NAD83(2011) + NAVD88 to WGS 84 (G1150) 3D: 3.14 m, through the WGS 84 ensemble.
+  - NAD83(2011) + NAVD88 to ITRF2014 + EGM96 height (the `srtm` and `nasadem` targets): 11.735 m,
+    through a NAD27 chain. A 1000 m NAVD88 height comes out 0.03 m (Denver), 0.06 m (Atlanta),
+    0.11 m (Las Vegas) and 0.20 m (Seattle) above an explicit chain of GEOID18, the NAD83(2011)
+    to ITRF2014 Helmert at 2010.0 and EGM96 at the same point; positions agree within 3 mm.
+
+  The routes groundcontrol uses for NAVD88 control into NAD83(2011), ITRF2014, WGS 84 (G1674)
+  and ITRF2014 + EGM2008 (`cop30`) targets state 0 to 0.25 m and give no warning.
 - **`compare_frames(a, b, epoch_a=, epoch_b=)` / `assert_same_frame(...)`** are the one definition
   of "same frame" for every consumer (the sampler here, geocalval's lattice gate, application
   guards): horizontal 2D equality, datum-blind grid identity (`grid_signature`), WGS 84 ensemble vs

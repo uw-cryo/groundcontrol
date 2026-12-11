@@ -451,3 +451,52 @@ def test_transform_points_requires_finite_tt():
     with _pt.raises(ValueError, match="tt"):
         transform_points(_pts_gdf("EPSG:7912"), "EPSG:9989",
                          tt=np.array([2020.0, np.nan]))
+
+
+# ---------------------------------------------------------------------------
+# get_transformer warns on a route that is 1 m or worse, has no stated
+# accuracy, or is a null operation between different datums
+# ---------------------------------------------------------------------------
+
+_ATL = (-84.48, 33.59, -84.38, 33.69)
+
+
+def _weak_warnings(src, dst):
+    import warnings as _w
+
+    from groundcontrol.crs import get_transformer
+    with _w.catch_warnings(record=True) as rec:
+        _w.simplefilter("always")
+        get_transformer(src, dst, aoi_bounds_4326=_ATL)
+    return [str(r.message) for r in rec if "check the selected route" in str(r.message)]
+
+
+def test_get_transformer_warns_on_cross_datum_null_operation():
+    msgs = _weak_warnings("EPSG:6319", "EPSG:7661")     # NAD83(2011) -> WGS 84 (G1150)
+    assert len(msgs) == 1
+    assert "stated accuracy is 4 m" in msgs[0]
+    assert "null operation between" in msgs[0]
+
+
+def test_get_transformer_quiet_on_identity_and_projection():
+    assert _weak_warnings("EPSG:6318", "EPSG:6318") == []          # null, same datum
+    assert _weak_warnings("EPSG:6318", "EPSG:6342") == []          # a projection
+
+
+def test_warn_weak_route_threshold_and_unknown(caplog):
+    """Unit check of the rule on stand-in routes: 1 m or more and an
+    unknown (-1) accuracy warn; 0.2 m does not."""
+    import warnings as _w
+
+    from groundcontrol.crs import LOW_ACCURACY_M, _warn_weak_route
+
+    class Route:
+        def __init__(self, acc):
+            self.accuracy, self.definition, self.description = acc, "proj=pipeline", "r"
+
+    assert LOW_ACCURACY_M == 1.0
+    for acc, warns in ((0.2, False), (1.0, True), (11.735, True), (-1.0, True), (None, True)):
+        with _w.catch_warnings(record=True) as rec:
+            _w.simplefilter("always")
+            _warn_weak_route("EPSG:6318", "EPSG:6319", Route(acc))
+        assert bool(rec) is warns, acc

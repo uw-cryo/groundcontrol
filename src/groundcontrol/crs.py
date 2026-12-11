@@ -398,7 +398,51 @@ def get_transformer(source_crs, target_crs, aoi_bounds_4326=None, *,
         source_crs, target_crs, chosen.description, chosen.accuracy,
         len(tg.transformers), len(unavailable),
     )
+    _warn_weak_route(source_crs, target_crs, chosen)
     return chosen
+
+
+#: stated accuracy (m) at or above which :func:`get_transformer` warns
+LOW_ACCURACY_M = 1.0
+
+
+def _datum_name(crs_like) -> str:
+    h = horizontal_2d(crs_like)
+    d = h.datum if h.datum is not None else h.datum_ensemble
+    return d.name if d is not None else h.name
+
+
+def _warn_weak_route(source_crs, target_crs, chosen) -> None:
+    """Warn (never refuse) when the selected route's stated accuracy is
+    :data:`LOW_ACCURACY_M` or more, or unknown, or when the route is a null
+    operation between two different datums, which leaves coordinates
+    unchanged. A stated accuracy is a reason to check the route, not proof
+    that it is wrong, so the caller decides; ``require_operation`` pins a
+    route. See docs/crs_implementation.md section 2."""
+    acc = getattr(chosen, "accuracy", None)
+    reasons = []
+    if acc is None or acc < 0:
+        reasons.append("PROJ states no accuracy for it")
+    elif acc >= LOW_ACCURACY_M:
+        reasons.append(f"its stated accuracy is {acc:g} m")
+    defn = (getattr(chosen, "definition", "") or "").strip().lstrip("+")
+    if defn.startswith("proj=noop"):
+        a, b = _datum_name(source_crs), _datum_name(target_crs)
+        if a != b:
+            reasons.append(f"it is a null operation between {a} and {b}, so "
+                           "coordinates are not changed")
+    if not reasons:
+        return
+    def _label(c):
+        text = str(c)
+        return text if len(text) <= 40 else pyproj.CRS.from_user_input(c).name
+
+    msg = (f"transform {_label(source_crs)} -> {_label(target_crs)}: check the selected "
+           f"route before relying on it: {'; and '.join(reasons)}. Route: "
+           f"{getattr(chosen, 'description', chosen)}. require_operation pins a "
+           "route.")
+    warnings.warn(msg, stacklevel=3)
+    logger.warning(msg)
 
 
 # ---------------------------------------------------------------------------

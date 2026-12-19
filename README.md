@@ -137,6 +137,7 @@ source. Details in the [capabilities page](docs/features.md#not-yet-implemented)
 - [Gallery](docs/gallery.md): standard outputs on a real site
 - [Vertical datum field guide](docs/vdatum.md): what common products are really on
 - [Accuracy conventions](docs/accuracy_conventions.md): statistics and reporting
+- [Sampling definitions](docs/sampling.md): what each raster sampling mode computes
 - [CRS implementation](docs/crs_implementation.md): the geodesy directives and their verification
 - [Design plan](docs/plan.md) and [control sources survey](docs/control_sources_survey.md)
 
@@ -159,7 +160,7 @@ src/groundcontrol/
   aoi.py           AOI contract: bbox / vector file / raster footprint / GeoDataFrame
   networks.py      curated reference-network membership registry (ngs_cors, igs)
   assess.py        transform -> sample -> stats assessment pipeline
-  sample.py        raster sampling (windowed / in-memory / radius)
+  sample.py        raster sampling (points, radius, footprints, windowed gradients)
   accuracy.py      dual-track residual statistics (robust + ASPRS/LBS parametric)
   io.py            GeoParquet/CSV export + transform provenance
   figures.py       standard per-site control + validation figure bundles, contact sheets

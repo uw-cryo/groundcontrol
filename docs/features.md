@@ -100,7 +100,11 @@ USGS Lidar Base Specification. See [accuracy conventions](accuracy_conventions.m
 ## DEM sampling (`sample.py`)
 
 Windowed and in-memory paths, bilinear, nearest and radius-neighborhood statistics, and a
-`diff` mode. Mosaic gaps are reported, never dropped. `sample_raster` refuses a declared
+`diff` mode. Mosaic gaps are reported, never dropped. `sample_points` is the same for
+coordinate arrays. `sample_footprint` gives the mean, median and NMAD over a rectangle or
+circle about each point, in ground meters from true north or in grid units, and
+`sample_gradient` the terrain gradient, slope and aspect over a window of a stated size.
+[Sampling definitions](sampling.md) states what each mode computes. `sample_raster` refuses a declared
 vertical conflict between the points' heights and the raster's, such as a NAVD88 raster
 against ellipsoidal points; an undeclared 2D header is trusted and logged.
 

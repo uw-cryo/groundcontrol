@@ -19,7 +19,7 @@ vertical-datum-reconciliation step 3: never silently mis-sample) with a
 loudly-logged ``check_crs=False`` escape hatch; the parallel ThreadPool
 variant is deferred.
 
-Beyond the snapshot: ``radius=`` neighborhood sampling (median/NMAD/n over all
+Beyond the snapshot: ``radius=`` neighborhood sampling (median/NMAD/n/mean over all
 pixels whose cell centers fall within a radius of each point) for assessed
 products with inherent geolocation uncertainty and for pre/post co-registration
 comparisons — see :func:`sample_raster`.
@@ -220,13 +220,14 @@ def _mask_nodata(arr: np.ndarray, nodata) -> np.ndarray:
 
 def _radius_stats(arr, xc, yc, xq, yq, radius):
     """Per-point neighborhood stats over pixels whose CELL CENTERS fall within
-    ``radius`` of the point: (median, nmad, n) arrays. ``xc``/``yc`` ascending;
+    ``radius`` of the point: (median, nmad, n, mean) arrays. ``xc``/``yc`` ascending;
     ``arr`` already nodata-masked (non-finite pixels are excluded and not counted).
     """
     npt = len(xq)
     med = np.full(npt, np.nan, dtype="float64")
     nmad = np.full(npt, np.nan, dtype="float64")
     cnt = np.zeros(npt, dtype="int64")
+    mean = np.full(npt, np.nan, dtype="float64")
     r2 = radius * radius
     for k in range(npt):
         x, y = xq[k], yq[k]
@@ -244,7 +245,8 @@ def _radius_stats(arr, xc, yc, xq, yq, radius):
         if v.size:
             med[k], nmad[k] = med_nmad(v)  # single source of the 1.4826 constant
             cnt[k] = v.size
-    return med, nmad, cnt
+            mean[k] = v.mean()
+    return med, nmad, cnt, mean
 
 
 
@@ -286,7 +288,7 @@ def _point_windows(rows, cols, idx, halo_r, halo_c, H, W, block):
 def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=None):
     """Block-wise windowed sampling from the raster's source file (memory-safe).
 
-    Returns a values array (interpolation mode), or ``(median, nmad, n)``
+    Returns a values array (interpolation mode), or ``(median, nmad, n, mean)``
     arrays when ``radius`` is given (neighborhood mode).
     """
     n_pt = len(xs_pt)
@@ -294,6 +296,7 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
     r_med = np.full(n_pt, np.nan, dtype="float64")
     r_nmad = np.full(n_pt, np.nan, dtype="float64")
     r_cnt = np.zeros(n_pt, dtype="int64")
+    r_mean = np.full(n_pt, np.nan, dtype="float64")
     with rasterio.open(src_fn) as ds:
         T = ds.transform
         if T.b or T.d:
@@ -315,7 +318,7 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
         rows[finite] = np.floor((ys_pt[finite] - T.f) / T.e).astype("int64")
         inb = finite & (rows >= 0) & (rows < H) & (cols >= 0) & (cols < W)
         if not inb.any():
-            return vals if radius is None else (r_med, r_nmad, r_cnt)
+            return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
         for idx, rr0, rr1, cc0, cc1 in _point_windows(
                 rows, cols, np.where(inb)[0], halo_r, halo_c, H, W, block):
                 win = Window(cc0, rr0, cc1 - cc0, rr1 - rr0)
@@ -333,14 +336,14 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
                 yc = wt.f + (np.arange(ny) + 0.5) * wt.e
                 arr, xc, yc = _ascending(arr, xc, yc)
                 if radius is not None:
-                    m, s, c = _radius_stats(arr, xc, yc, xs_pt[idx], ys_pt[idx], radius)
-                    r_med[idx], r_nmad[idx], r_cnt[idx] = m, s, c
+                    r_med[idx], r_nmad[idx], r_cnt[idx], r_mean[idx] = _radius_stats(
+                        arr, xc, yc, xs_pt[idx], ys_pt[idx], radius)
                     continue
                 da = xr.DataArray(arr, coords={"y": yc, "x": xc}, dims=("y", "x"))
                 xq = xr.DataArray(xs_pt[idx], dims="z")
                 yq = xr.DataArray(ys_pt[idx], dims="z")
                 vals[idx] = da.interp(x=xq, y=yq, method=method).values
-    return vals if radius is None else (r_med, r_nmad, r_cnt)
+    return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
 
 
 def _floor_index(q, centers):
@@ -444,7 +447,10 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         whose CELL CENTER falls within ``radius`` of the point and report
         robust per-point stats: ``<name>`` = neighborhood median,
         ``<name>_nmad`` (via :func:`groundcontrol.accuracy.med_nmad` — the
-        single 1.4826 source) and ``<name>_n`` = count of finite pixels used.
+        single 1.4826 source) and ``<name>_n`` = count of finite pixels used,
+        plus ``<name>_mean``, the plain mean of the same pixels (what a height
+        that is itself an average over a footprint should be compared with;
+        ``diff`` still uses the median).
         Use case: the assessed product can carry inherent geolocation error
         (e.g. a few meters for satellite-derived DEMs), so the pixel at the
         nominal control-point location may not be the actual point; also for
@@ -472,8 +478,8 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
     geopandas.GeoDataFrame
         Copy of ``gdf`` with a column named after the raster (``r.name`` or
         the file stem; ``'sampled'`` when anonymous), NaN where the raster has
-        nodata or the point falls outside it. Radius mode adds ``<name>_nmad``
-        and ``<name>_n`` alongside.
+        nodata or the point falls outside it. Radius mode adds ``<name>_nmad``,
+        ``<name>_n`` and ``<name>_mean`` alongside.
     """
     if radius is not None:
         if not (np.isfinite(radius) and radius > 0):
@@ -507,10 +513,11 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         vals = res
         out[name] = vals
     else:
-        vals, nmad, cnt = res
+        vals, nmad, cnt, mean = res
         out[name] = vals
         out[f"{name}_nmad"] = nmad
         out[f"{name}_n"] = cnt
+        out[f"{name}_mean"] = mean
     logger.info("sampled %s at %d points (%s): %d valid", name, len(out),
                 f"radius={radius}" if radius is not None else method,
                 int(np.isfinite(vals).sum()))

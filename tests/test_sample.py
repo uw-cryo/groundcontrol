@@ -324,10 +324,12 @@ def test_radius_known_neighborhood_plus_pattern(fixture, request):
     """radius=1.0 at a pixel center: the center + 4 rook neighbors, exactly."""
     tif = request.getfixturevalue(fixture)
     out = sample_raster(_points([(2.5, 5.5)]), tif, radius=1.0)
-    name = out.columns[-3]
+    name = out.columns[-4]
+    assert list(out.columns[-4:]) == [name, f"{name}_nmad", f"{name}_n", f"{name}_mean"]
     vals = [_exp(2.5, 5.5), _exp(1.5, 5.5), _exp(3.5, 5.5), _exp(2.5, 4.5), _exp(2.5, 6.5)]
     assert out[f"{name}_n"].iloc[0] == 5
     assert out[name].iloc[0] == pytest.approx(np.median(vals))
+    assert out[f"{name}_mean"].iloc[0] == pytest.approx(np.mean(vals))
     # plane 2x+3y: |v - med| = [0, 2, 2, 3, 3] -> MAD 2 -> NMAD 2*1.4826
     assert out[f"{name}_nmad"].iloc[0] == pytest.approx(2 * 1.4826)
 
@@ -356,6 +358,13 @@ def test_radius_excludes_nan_pixels_from_stats_and_n(nan_nodata_tif):
     assert out["nan_nodata"].iloc[0] == pytest.approx(np.median(vals))
     # |v - med| = [2, 2, 3, 3] -> MAD 2.5
     assert out["nan_nodata_nmad"].iloc[0] == pytest.approx(2.5 * 1.4826)
+    assert out["nan_nodata_mean"].iloc[0] == pytest.approx(np.mean(vals))
+
+
+def test_radius_mean_is_nan_where_nothing_is_in_range(north_up_tif):
+    out = sample_raster(_points([(3.0, 5.0), (-5.0, 4.0)]), north_up_tif, radius=0.6)
+    assert out["north_up_n"].tolist() == [0, 0]
+    assert out["north_up_mean"].isna().all() and out["north_up"].isna().all()
 
 
 def test_radius_clipped_at_raster_edge(north_up_tif):
@@ -385,7 +394,7 @@ def test_radius_tiled_matches_single_window(tmp_path):
     pts = _points(list(zip(xs, ys)))
     single = sample_raster(pts, tif, radius=2.5, block=4096)
     tiled = sample_raster(pts, tif, radius=2.5, block=16)
-    for suffix in ("", "_nmad", "_n"):
+    for suffix in ("", "_nmad", "_n", "_mean"):
         np.testing.assert_array_equal(single[f"rtiles{suffix}"].to_numpy(),
                                       tiled[f"rtiles{suffix}"].to_numpy())
 
@@ -397,7 +406,7 @@ def test_radius_in_memory_matches_windowed(north_up_tif):
     pts = _points([(2.5, 5.5), (0.5, 0.5), (7.9, 3.2)])
     a = sample_raster(pts, mem, radius=1.5)
     b = sample_raster(pts, north_up_tif, radius=1.5)
-    for suffix in ("", "_nmad", "_n"):
+    for suffix in ("", "_nmad", "_n", "_mean"):
         np.testing.assert_array_equal(a[f"north_up{suffix}"].to_numpy(),
                                       b[f"north_up{suffix}"].to_numpy())
 

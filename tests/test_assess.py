@@ -119,7 +119,8 @@ def test_sample_products_radius_columns(tmp_path):
     dsm = _plane_tif(tmp_path)
     pts = _landed([0.0, 0.0, 0.0, 0.0])
     out = sample_products(pts, {"DSM": dsm}, radius=1.5)
-    assert {"h_DSM", "h_DSM_nmad", "h_DSM_n", "dz_DSM"} <= set(out.columns)
+    assert {"h_DSM", "h_DSM_nmad", "h_DSM_n", "h_DSM_mean", "dz_DSM"} <= set(out.columns)
+    assert not [c for c in out.columns if c.endswith("_mean") and c != "h_DSM_mean"]
     assert (out["h_DSM_n"] > 0).all()
 
 

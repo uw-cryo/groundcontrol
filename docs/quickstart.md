@@ -149,7 +149,7 @@ from groundcontrol.accuracy import resid_stats, robust_normalize
 
 out = sample_raster(pts, "dem.tif", col="height", diff=True)   # bilinear;
 # points must be in the raster CRS (asserted). radius=3.5 -> neighborhood median +
-# <name>_nmad (roughness flag) + _n; see the docstring for radius-choice guidance.
+# <name>_nmad (roughness flag) + _n + _mean; see the docstring for radius-choice guidance.
 dh = out["<raster> minus height"]
 stats = resid_stats(dh[robust_normalize(out, dh.name)])   # n/median/mean/nmad/std/rmse
 ```

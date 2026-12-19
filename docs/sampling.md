@@ -28,9 +28,12 @@ level, no decimated read, no resampling.
   coordinates has its grid rebuilt from its first and last pixel centers. Rebuilt edges are
   good to rounding only. On a pixel size that is not exactly representable, such as 0.3 m, a
   point exactly on a pixel edge can then fall on either side of the edge.
-- **Boundaries.** A radius and the bounds of a footprint are closed. A pixel center exactly
-  on the boundary is inside. The bounds carry a slack of 1e-9 of the size of the radius or
-  footprint, so that rounding does not decide the case.
+- **Boundaries.** A radius and the bounds of a footprint are closed. The bounds carry a
+  slack of 1e-9 of the size of the radius or footprint. A pixel center exactly on the
+  boundary is then inside wherever the coordinates resolve that slack. Where the pixel is
+  small against the coordinate, such as a 0.05 m pixel at a UTM northing of 4,100,000 m,
+  the rounding of the coordinates is larger than the slack. A center exactly on the boundary
+  can then fall on either side, and radius mode and a circular footprint can differ there.
 
 ## Point modes: `sample_raster`, `sample_points`
 

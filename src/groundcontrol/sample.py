@@ -65,7 +65,8 @@ logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
 #: slack on the closed bounds of a footprint or a radius, as a fraction of its size:
-#: a pixel center exactly on the boundary is inside whatever rounding does
+#: a pixel center exactly on the boundary is inside where the coordinates resolve the
+#: slack (not for a pixel that is small against the coordinate: see docs/sampling.md)
 _BOUNDARY_TOL = 1e-9
 
 #: sampling method -> pixel halo added around each tile read (plan B11).
@@ -754,7 +755,8 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     separates them), so the three plane parameters are solved together: the
     result stays exact on a plane whatever is missing. A window whose valid
     pixels with a nonzero weight do not determine a plane (fewer than three of
-    them, or all in one line; the center pixel has weight 0) returns NaN.
+    them, or all in one line; the default Horn weights give the center pixel
+    weight 0) returns NaN.
     """
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
@@ -939,9 +941,10 @@ def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=No
 
     The footprint is centered on the point's own position, not on its pixel.
     A pixel belongs to it when its CENTER lies inside or on the boundary (the
-    bounds carry a slack of 1e-9 of the footprint's size, so that rounding does
-    not decide whether a center exactly on the boundary is in); each such pixel
-    counts once (no weighting by covered area). Native resolution
+    bounds carry a slack of 1e-9 of the footprint's size; a center exactly on
+    the boundary is in where the coordinates resolve that slack, see
+    docs/sampling.md); each such pixel counts once (no weighting by covered
+    area). Native resolution
     only: nothing is resampled.
 
     - Rectangle: ``length`` along ``azimuth`` (degrees clockwise from north)
@@ -959,7 +962,8 @@ def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=No
       non-conformal grid in one step. Needs a projected CRS.
     - ``'grid'``: lengths are in raster CRS units and the azimuth is from GRID
       north; no map is applied. A circle in this frame selects the same pixels
-      as ``sample_raster(radius=...)``.
+      as ``sample_raster(radius=...)``, except centers that lie on the circle
+      to within the rounding of the coordinates.
 
     Nodata pixels are left out. A footprint that crosses the raster's edge is
     clipped to the raster, and ``fraction`` says so. A point outside the

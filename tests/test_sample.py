@@ -150,6 +150,40 @@ def test_nearest_in_memory_matches_the_file_everywhere(fixture, request):
     np.testing.assert_array_equal(va, vb)
 
 
+def test_in_memory_dims_in_either_order(north_up_tif):
+    """An (x, y)-ordered array is the same raster."""
+    mem = _mem(north_up_tif)
+    pts = _points([(2.3, 5.4), (7.9, 1.1), (3.0, 5.0)])
+    for kw in ({"method": "nearest"}, {"method": "linear"}, {"radius": 1.5}):
+        a = sample_raster(pts, mem, **kw)["mem"].to_numpy()
+        b = sample_raster(pts, mem.transpose("x", "y"), **kw)["mem"].to_numpy()
+        np.testing.assert_array_equal(a, b)
+        assert np.isfinite(a).all()
+
+
+def test_in_memory_array_from_a_file_keeps_the_files_pixel_edges(tmp_path):
+    """0.3 m pixels at an origin that is not a round number: an array that still
+    carries the file's geotransform puts every point on a pixel edge in the pixel
+    the file path picks. (Rebuilding the grid from center coordinates is only good
+    to rounding there.)"""
+    n, a = 40, 0.3
+    x0, y0 = 500000.1, 4100000.7
+    arr = np.arange(n * n, dtype="float64").reshape(n, n)
+    tif = _write_tif(tmp_path / "third.tif", arr, Affine(a, 0.0, x0, 0.0, -a, y0))
+    xs = x0 + a * np.arange(0, n + 1)                 # every vertical pixel edge
+    ys = y0 - a * np.arange(0, n + 1)
+    gx, gy = np.meshgrid(xs, ys)
+    pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(gx.ravel(), gy.ravel()), crs=CRS)
+    mem = rioxarray.open_rasterio(tif).squeeze("band", drop=True).load() * 1.0
+    mem.name = "mem"
+    assert "source" not in mem.encoding
+    f = sample_raster(pts, tif, method="nearest")["third"].to_numpy()
+    m = sample_raster(pts, mem, method="nearest")["mem"].to_numpy()
+    assert np.isfinite(f).sum() > 1500
+    np.testing.assert_array_equal(f, m)
+    assert f[0] == arr[0, 0]                           # the raster's own origin corner is inside
+
+
 def test_point_outside_raster_is_nan(north_up_tif):
     out = sample_raster(_points([(-5.0, 4.0), (2.3, 5.4)]), north_up_tif, method="nearest")
     v = out[out.columns[-1]].to_numpy()
@@ -359,6 +393,19 @@ def test_radius_excludes_nan_pixels_from_stats_and_n(nan_nodata_tif):
     # |v - med| = [2, 2, 3, 3] -> MAD 2.5
     assert out["nan_nodata_nmad"].iloc[0] == pytest.approx(2.5 * 1.4826)
     assert out["nan_nodata_mean"].iloc[0] == pytest.approx(np.mean(vals))
+
+
+def test_radius_keeps_pixels_exactly_on_the_circle(tmp_path):
+    """0.3 m pixels, a radius of two pixels at a pixel center: 13 centers are within
+    it, four of them exactly on it. Rounding in 0.6**2 must not drop those."""
+    n, a = 30, 0.3
+    tif = _write_tif(tmp_path / "third_r.tif", np.ones((n, n)),
+                     Affine(a, 0.0, 500000.1, 0.0, -a, 4100000.7))
+    j, i = np.meshgrid(np.arange(5, 25), np.arange(5, 25))
+    pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(
+        500000.1 + (j.ravel() + 0.5) * a, 4100000.7 - (i.ravel() + 0.5) * a), crs=CRS)
+    out = sample_raster(pts, tif, radius=2 * a)
+    assert (out["third_r_n"] == 13).all()
 
 
 def test_radius_mean_is_nan_where_nothing_is_in_range(north_up_tif):

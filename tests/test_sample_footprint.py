@@ -270,6 +270,45 @@ def test_circle_in_the_grid_frame_is_sample_raster_radius(tmp_path):
     assert f["frame"] == "grid"
 
 
+def test_circle_keeps_pixels_exactly_on_it_and_matches_radius_mode(tmp_path):
+    """0.3 m pixels: a radius of 2, 3 and 5 pixels at pixel centers holds 13, 29 and
+    81 centers, some exactly on the circle."""
+    n, a = 40, 0.3
+    x0, y0 = 500000.1, 4100000.7
+    tif = _write(tmp_path / "third.tif", np.random.default_rng(0).normal(size=(n, n)),
+                 Affine(a, 0, x0, 0, -a, y0))
+    j, i = np.meshgrid(np.arange(8, 32), np.arange(8, 32))
+    x, y = x0 + (j.ravel() + 0.5) * a, y0 - (i.ravel() + 0.5) * a
+    for npx, want in ((2, 13), (3, 29), (5, 81)):
+        f = sample_footprint(tif, x, y, points_crs=UTM, radius=npx * a, frame="grid")
+        assert (f["n"] == want).all(), (npx, np.unique(f["n"]))
+        ref = sample_points(tif, x, y, points_crs=UTM, radius=npx * a)
+        np.testing.assert_array_equal(f["n"], ref["n"])
+        np.testing.assert_array_equal(f["median"], ref["value"])
+
+
+def test_azimuth_must_be_finite(tmp_path):
+    tif = _plane_tif(tmp_path)
+    with pytest.raises(ValueError, match="azimuth"):
+        sample_footprint(tif, [X0 + 40.0, X0 + 41.0], [Y0 + 40.0, Y0 + 40.0], points_crs=UTM,
+                         length=4.0, width=2.0, azimuth=[0.0, np.nan])
+
+
+def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
+    n, a = 40, 0.3
+    x0, y0 = 500000.1, 4100000.7
+    xx, yy = np.meshgrid(x0 + (np.arange(n) + 0.5) * a, y0 - (np.arange(n) + 0.5) * a)
+    z = 1500 + 2.0 * np.sin(xx * 3) + 0.7 * (yy - y0) ** 2
+    tif = _write(tmp_path / "third.tif", z, Affine(a, 0, x0, 0, -a, y0))
+    mem = rioxarray.open_rasterio(tif).squeeze("band", drop=True).load() * 1.0
+    gx, gy = np.meshgrid(x0 + a * np.arange(3, n - 3), y0 - a * np.arange(3, n - 3))
+    x, y = gx.ravel(), gy.ravel()                          # every point on a pixel corner
+    a_ = sample_gradient(tif, x, y, points_crs=UTM, k=2, true_north=False)
+    b_ = sample_gradient(mem, x, y, points_crs=UTM, k=2, true_north=False)
+    np.testing.assert_array_equal(a_["dzdx"], b_["dzdx"])
+    np.testing.assert_array_equal(a_["count"], b_["count"])
+
+
 def test_rectangle_membership_is_pixel_centers_closed_about_the_point(tmp_path):
     tif = _plane_tif(tmp_path)
     cx, cy = X0 + 40.5, Y0 + 40.5                                  # a pixel center

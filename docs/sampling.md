@@ -22,6 +22,15 @@ level, no decimated read, no resampling.
   argument is checked, never assumed. A declared vertical conflict is refused.
 - **Outside.** A point outside the raster, or with a non-finite coordinate, gets NaN.
 - **Rotated geotransforms** are refused. North-up and south-up rasters are both read.
+- **In-memory arrays.** An array with no source file is the same raster as its file when it
+  still carries the file's geotransform, which rioxarray keeps through arithmetic. Pixel
+  edges are then the file's to the last bit. An array without a geotransform that matches its
+  coordinates has its grid rebuilt from its first and last pixel centers. Rebuilt edges are
+  good to rounding only. On a pixel size that is not exactly representable, such as 0.3 m, a
+  point exactly on a pixel edge can then fall on either side of the edge.
+- **Boundaries.** A radius and the bounds of a footprint are closed. A pixel center exactly
+  on the boundary is inside. The bounds carry a slack of 1e-9 of the size of the radius or
+  footprint, so that rounding does not decide the case.
 
 ## Point modes: `sample_raster`, `sample_points`
 

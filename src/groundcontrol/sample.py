@@ -64,6 +64,10 @@ from groundcontrol.crs import (compare_frames, grid_jacobian, grid_signature, ho
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
+#: slack on the closed bounds of a footprint or a radius, as a fraction of its size:
+#: a pixel center exactly on the boundary is inside whatever rounding does
+_BOUNDARY_TOL = 1e-9
+
 #: sampling method -> pixel halo added around each tile read (plan B11).
 METHOD_HALO = {"nearest": 0, "linear": 2}
 
@@ -229,13 +233,16 @@ def _radius_stats(arr, xc, yc, xq, yq, radius):
     nmad = np.full(npt, np.nan, dtype="float64")
     cnt = np.zeros(npt, dtype="int64")
     mean = np.full(npt, np.nan, dtype="float64")
-    r2 = radius * radius
+    # closed, with the same slack as a footprint's bounds: 0.6 ** 2 is below
+    # 0.3 ** 2 + ... of the centers that sit exactly on the circle
+    reach = radius * (1.0 + _BOUNDARY_TOL)        # for the bounding rows and columns too
+    r2 = reach ** 2
     for k in range(npt):
         x, y = xq[k], yq[k]
-        i0 = np.searchsorted(yc, y - radius, side="left")
-        i1 = np.searchsorted(yc, y + radius, side="right")
-        j0 = np.searchsorted(xc, x - radius, side="left")
-        j1 = np.searchsorted(xc, x + radius, side="right")
+        i0 = np.searchsorted(yc, y - reach, side="left")
+        i1 = np.searchsorted(yc, y + reach, side="right")
+        j0 = np.searchsorted(xc, x - reach, side="left")
+        j1 = np.searchsorted(xc, x + reach, side="right")
         if i0 >= i1 or j0 >= j1:
             continue
         dy = yc[i0:i1] - y
@@ -347,27 +354,55 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
     return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
 
 
-def _floor_index(q, centers):
-    """Index of the pixel containing each ``q`` along one axis, from that axis's cell
-    centers in STORED order: ``floor((q - edge0) / step)`` with the signed step, the
-    index rule of a geotransform (``floor((x - x0) / a)``). Returns ``(index, inside)``.
-    A single-pixel axis has no step to read: every finite coordinate maps to pixel 0."""
+def _array_geotransform(da: xr.DataArray):
+    """``(a, x0, e, y0)`` of an in-memory ``(y, x)`` array: x step per column and x of
+    the first column's outer edge, the same for rows. ``None`` for an axis with a
+    single pixel, which has no step to read.
+
+    An array that came from a file usually still carries the file's geotransform
+    (rioxarray keeps it on ``spatial_ref``); when that describes these center
+    coordinates it is used as is, so pixel edges are the file's to the last bit.
+    Otherwise (a hand-built array, a slice whose stored geotransform is stale) the
+    grid is rebuilt from the first and last centers, which is only good to rounding:
+    on a pixel size that is not exactly representable, a point exactly on a pixel
+    edge can then fall on either side of it."""
+    xv, yv = da.x.values.astype("float64"), da.y.values.astype("float64")
+    try:
+        T = da.rio.transform(recalc=False)
+    except Exception:                       # no rio accessor state to read
+        T = None
+    if (T is not None and not T.b and not T.d and T.a and T.e and xv.size > 1 and yv.size > 1
+            and abs(T.c + 0.5 * T.a - xv[0]) < 1e-6 * abs(T.a)
+            and abs(T.c + (xv.size - 0.5) * T.a - xv[-1]) < 1e-6 * abs(T.a)
+            and abs(T.f + 0.5 * T.e - yv[0]) < 1e-6 * abs(T.e)
+            and abs(T.f + (yv.size - 0.5) * T.e - yv[-1]) < 1e-6 * abs(T.e)):
+        return float(T.a), float(T.c), float(T.e), float(T.f)
+    a = (xv[-1] - xv[0]) / (xv.size - 1) if xv.size > 1 else None
+    e = (yv[-1] - yv[0]) / (yv.size - 1) if yv.size > 1 else None
+    return (a, None if a is None else xv[0] - a / 2.0,
+            e, None if e is None else yv[0] - e / 2.0)
+
+
+def _floor_index(q, step, edge0, n):
+    """Index of the pixel containing each ``q`` along one axis: ``floor((q - edge0) /
+    step)`` with the signed step, the index rule of a geotransform. Returns ``(index,
+    inside)``. With no step (a single-pixel axis) every finite coordinate maps to
+    pixel 0."""
     q = np.asarray(q, dtype="float64")
-    n = centers.size
     finite = np.isfinite(q)
     idx = np.zeros(q.shape, dtype="int64")
-    if n < 2:
+    if step is None:
         return idx, finite
-    step = (float(centers[-1]) - float(centers[0])) / (n - 1)
-    idx[finite] = np.floor((q[finite] - float(centers[0])) / step + 0.5).astype("int64")
+    idx[finite] = np.floor((q[finite] - edge0) / step).astype("int64")
     return idx, finite & (idx >= 0) & (idx < n)
 
 
 def _nearest_in_memory(da: xr.DataArray, xs_pt, ys_pt):
     """'nearest' for an array with no source file: the same containing-pixel rule as
     the windowed path, so the two agree on pixel edges and outside the raster."""
-    col, okx = _floor_index(xs_pt, da.x.values)
-    row, oky = _floor_index(ys_pt, da.y.values)
+    a, x0, e, y0 = _array_geotransform(da)
+    col, okx = _floor_index(xs_pt, a, x0, da.sizes["x"])
+    row, oky = _floor_index(ys_pt, e, y0, da.sizes["y"])
     ok = okx & oky
     out = np.full(len(col), np.nan, dtype="float64")
     out[ok] = da.values[row[ok], col[ok]]
@@ -376,6 +411,7 @@ def _nearest_in_memory(da: xr.DataArray, xs_pt, ys_pt):
 
 def _sample_in_memory(da: xr.DataArray, xs_pt, ys_pt, method: str, radius=None):
     """Fallback for computed arrays with no source file (loads via xarray directly)."""
+    da = da.transpose("y", "x")             # .values is indexed [row, col] below
     nodata = da.rio.nodata
     if nodata is not None and not np.isnan(nodata):
         da = da.where(da != nodata)
@@ -596,10 +632,9 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
 #: frames a footprint's azimuth and lengths can be stated in (see sample_footprint)
 FOOTPRINT_FRAMES = ("true", "grid")
 
-#: memory a single stack of per-point windows may take before it is split
-_WINDOW_BYTES = 96e6
-#: slack on a rectangle's closed bounds, as a fraction of its half-diagonal
-_BOUNDARY_TOL = 1e-9
+#: memory a single stack of per-point windows may take before it is split; the
+#: footprint code holds about ten arrays of that size at once
+_WINDOW_BYTES = 24e6
 #: largest per-point window (pixels) a footprint or gradient may ask for
 _MAX_WINDOW_PX = 1_000_000
 
@@ -625,14 +660,11 @@ class _Grid:
             self.nodata = self.ds.nodata
         else:
             da = da.transpose("y", "x")
-            xv, yv = da.x.values.astype("float64"), da.y.values.astype("float64")
-            if xv.size < 2 or yv.size < 2:
+            self.a, self.c, self.e, self.f = _array_geotransform(da)
+            if self.a is None or self.e is None:
                 raise ValueError("a footprint or gradient needs the pixel size, and an in-memory "
                                  "raster with a single row or column does not carry one")
-            self.a = (xv[-1] - xv[0]) / (xv.size - 1)
-            self.e = (yv[-1] - yv[0]) / (yv.size - 1)
-            self.c, self.f = xv[0] - self.a / 2.0, yv[0] - self.e / 2.0
-            self.H, self.W = yv.size, xv.size
+            self.H, self.W = da.sizes["y"], da.sizes["x"]
             self.arr = _mask_nodata(da.values.astype("float64"), da.rio.nodata)
 
     def read(self, r0, r1, c0, c1):
@@ -721,8 +753,8 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     no longer describe a plane (the missing pixels break the symmetry that
     separates them), so the three plane parameters are solved together: the
     result stays exact on a plane whatever is missing. A window whose valid
-    pixels do not determine a plane (fewer than three, or all in one line)
-    returns NaN.
+    pixels with a nonzero weight do not determine a plane (fewer than three of
+    them, or all in one line; the center pixel has weight 0) returns NaN.
     """
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
@@ -782,6 +814,9 @@ def _point_jacobian(crs, x, y):
     """The local map from true east/north meters to grid units at each point
     (:func:`groundcontrol.crs.grid_jacobian`, on the ellipsoid), NaN where the
     point is not finite."""
+    if crs is None:
+        raise ValueError("true-north footprints and gradients need the raster's CRS, and "
+                         "this raster declares none; use frame='grid' or true_north=False")
     hcrs = horizontal_2d(crs)
     geod = hcrs.geodetic_crs
     if geod is None or geod.prime_meridian.longitude != 0:
@@ -903,10 +938,10 @@ def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=No
     with a stated long-axis direction, or a circle.
 
     The footprint is centered on the point's own position, not on its pixel.
-    A pixel belongs to it when its CENTER lies inside or on the boundary (a
-    rectangle's bounds carry a slack of 1e-9 of its size, so that turning it a
-    quarter turn keeps the same pixels); each such pixel counts once (no
-    weighting by covered area). Native resolution
+    A pixel belongs to it when its CENTER lies inside or on the boundary (the
+    bounds carry a slack of 1e-9 of the footprint's size, so that rounding does
+    not decide whether a center exactly on the boundary is in); each such pixel
+    counts once (no weighting by covered area). Native resolution
     only: nothing is resampled.
 
     - Rectangle: ``length`` along ``azimuth`` (degrees clockwise from north)
@@ -971,6 +1006,8 @@ def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=No
     elif all(rect):
         L, Wd = _per_point(length, npt, "length"), _per_point(width, npt, "width")
         az = np.radians(_per_point(azimuth, npt, "azimuth"))
+        if not np.isfinite(az).all():
+            raise ValueError("azimuth must be finite")
         if not (np.isfinite(L).all() and np.isfinite(Wd).all() and (L > 0).all() and (Wd > 0).all()):
             raise ValueError("length and width must be positive and finite")
         reach = np.hypot(L / 2.0, Wd / 2.0)
@@ -1009,7 +1046,7 @@ def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=No
             else:
                 E, N = X, Y
             if radius is not None:
-                inside = E * E + N * N <= (rad[idx] ** 2)[:, None, None]
+                inside = E * E + N * N <= ((rad[idx] * (1.0 + _BOUNDARY_TOL)) ** 2)[:, None, None]
             else:
                 s, c = np.sin(az[idx])[:, None, None], np.cos(az[idx])[:, None, None]
                 along, across = E * s + N * c, E * c - N * s

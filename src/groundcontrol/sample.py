@@ -321,6 +321,12 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
                 win = Window(cc0, rr0, cc1 - cc0, rr1 - rr0)
                 arr = ds.read(1, window=win).astype("float64")
                 arr = _mask_nodata(arr, nodata)
+                if radius is None and method == "nearest":
+                    # the containing pixel by the file's own index rule, read from the
+                    # window as stored: no nearest-center search, so a point on a pixel
+                    # edge gets one pixel whatever else the window holds
+                    vals[idx] = arr[rows[idx] - rr0, cols[idx] - cc0]
+                    continue
                 wt = ds.window_transform(win)
                 ny, nx = arr.shape
                 xc = wt.c + (np.arange(nx) + 0.5) * wt.a
@@ -333,10 +339,35 @@ def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=
                 da = xr.DataArray(arr, coords={"y": yc, "x": xc}, dims=("y", "x"))
                 xq = xr.DataArray(xs_pt[idx], dims="z")
                 yq = xr.DataArray(ys_pt[idx], dims="z")
-                s = (da.sel(x=xq, y=yq, method="nearest") if method == "nearest"
-                     else da.interp(x=xq, y=yq, method=method))
-                vals[idx] = s.values
+                vals[idx] = da.interp(x=xq, y=yq, method=method).values
     return vals if radius is None else (r_med, r_nmad, r_cnt)
+
+
+def _floor_index(q, centers):
+    """Index of the pixel containing each ``q`` along one axis, from that axis's cell
+    centers in STORED order: ``floor((q - edge0) / step)`` with the signed step, the
+    index rule of a geotransform (``floor((x - x0) / a)``). Returns ``(index, inside)``.
+    A single-pixel axis has no step to read: every finite coordinate maps to pixel 0."""
+    q = np.asarray(q, dtype="float64")
+    n = centers.size
+    finite = np.isfinite(q)
+    idx = np.zeros(q.shape, dtype="int64")
+    if n < 2:
+        return idx, finite
+    step = (float(centers[-1]) - float(centers[0])) / (n - 1)
+    idx[finite] = np.floor((q[finite] - float(centers[0])) / step + 0.5).astype("int64")
+    return idx, finite & (idx >= 0) & (idx < n)
+
+
+def _nearest_in_memory(da: xr.DataArray, xs_pt, ys_pt):
+    """'nearest' for an array with no source file: the same containing-pixel rule as
+    the windowed path, so the two agree on pixel edges and outside the raster."""
+    col, okx = _floor_index(xs_pt, da.x.values)
+    row, oky = _floor_index(ys_pt, da.y.values)
+    ok = okx & oky
+    out = np.full(len(col), np.nan, dtype="float64")
+    out[ok] = da.values[row[ok], col[ok]]
+    return out
 
 
 def _sample_in_memory(da: xr.DataArray, xs_pt, ys_pt, method: str, radius=None):
@@ -345,6 +376,8 @@ def _sample_in_memory(da: xr.DataArray, xs_pt, ys_pt, method: str, radius=None):
     if nodata is not None and not np.isnan(nodata):
         da = da.where(da != nodata)
     da = da.where(np.isfinite(da))
+    if radius is None and method == "nearest":
+        return _nearest_in_memory(da, xs_pt, ys_pt)
     # B4: normalize to ascending coords before sel/interp
     if da.sizes["y"] > 1 and da.y.values[0] > da.y.values[-1]:
         da = da.isel(y=slice(None, None, -1))
@@ -355,19 +388,6 @@ def _sample_in_memory(da: xr.DataArray, xs_pt, ys_pt, method: str, radius=None):
                              xs_pt, ys_pt, radius)
     xq = xr.DataArray(np.asarray(xs_pt, dtype="float64"), dims="z")
     yq = xr.DataArray(np.asarray(ys_pt, dtype="float64"), dims="z")
-    if method == "nearest":
-        s = da.sel(x=xq, y=yq, method="nearest").values.astype("float64")
-        # sel(nearest) snaps out-of-bounds points to the edge pixel — mask beyond
-        # the half-pixel margin (the windowed path excludes them via the inb mask)
-        xv, yv = da.x.values, da.y.values
-        hx = float(np.median(np.diff(xv)) / 2) if xv.size > 1 else np.inf
-        hy = float(np.median(np.diff(yv)) / 2) if yv.size > 1 else np.inf
-        out = (
-            (xq.values >= xv[0] - hx) & (xq.values <= xv[-1] + hx)
-            & (yq.values >= yv[0] - hy) & (yq.values <= yv[-1] + hy)
-        )
-        s[~out] = np.nan
-        return s
     return da.interp(x=xq, y=yq, method=method).values.astype("float64")
 
 
@@ -393,6 +413,15 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
     method : {'nearest', 'linear'}
         Sampling method (plan B11: other methods are rejected). Mutually
         exclusive with ``radius`` — leave at the default when ``radius`` is set.
+        ``'linear'`` is bilinear between the four surrounding cell centers at the
+        point's own position: NaN when any of the four is nodata, and in the
+        outer half-pixel rim of the raster, where there are not four.
+        ``'nearest'`` is the value of the pixel that contains the point, by the
+        raster's own index rule ``floor((x - x0) / a), floor((y - y0) / e)`` (the
+        rule GDAL uses): a point exactly on a pixel edge belongs to the pixel
+        east of it, and to the pixel south of it in a north-up raster (north of
+        it in a south-up one). The result does not depend on the other points
+        in the call or on whether the raster is a file or an in-memory array.
     diff : bool
         Also add ``'<name> minus <col>'`` (raster minus point heights; the
         neighborhood median in radius mode).

@@ -99,6 +99,57 @@ def test_north_up_and_south_up_agree(north_up_tif, south_up_tif, method):
                                rtol=1e-12)
 
 
+def _mem(tif):
+    """The raster as a computed array with no source file (the in-memory path)."""
+    r = rioxarray.open_rasterio(tif).squeeze("band", drop=True)
+    mem = xr.DataArray(r.values, coords={"y": r.y.values, "x": r.x.values},
+                       dims=("y", "x"), name="mem")
+    return mem.rio.write_crs(CRS)
+
+
+# (point, the pixel center the file's floor index rule picks) per fixture. A point
+# exactly on a pixel edge belongs to the pixel floor((x - x0) / a), floor((y - y0) / e)
+# names: the east pixel on an x tie; on a y tie the south pixel of a north-up file
+# (e < 0) and the north pixel of a south-up one (e > 0).
+_TIES = {
+    "north_up_tif": [((3.0, 5.5), (3.5, 5.5)), ((3.5, 5.0), (3.5, 4.5)), ((3.0, 5.0), (3.5, 4.5))],
+    "south_up_tif": [((3.0, 5.5), (3.5, 5.5)), ((3.5, 5.0), (3.5, 5.5)), ((3.0, 5.0), (3.5, 5.5))],
+}
+# companions that pull the neighboring rows and columns into the same window read
+_COMPANIONS = [(2.5, 5.5), (3.5, 5.5), (2.5, 4.5), (3.5, 4.5), (3.5, 6.5), (3.5, 3.5)]
+
+
+@pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
+def test_nearest_on_a_pixel_edge_is_the_floor_rule_pixel(fixture, request):
+    """One answer for a point on a pixel edge: alone, with other points in the call
+    (which used to pull the neighboring row into the read and flip the result), and
+    for an array with no source file."""
+    tif = request.getfixturevalue(fixture)
+    for pt, center in _TIES[fixture]:
+        want = _exp(*center)
+        alone = sample_raster(_points([pt]), tif, method="nearest")
+        crowd = sample_raster(_points([pt] + _COMPANIONS), tif, method="nearest")
+        mem = sample_raster(_points([pt]), _mem(tif), method="nearest")
+        mem_crowd = sample_raster(_points([pt] + _COMPANIONS), _mem(tif), method="nearest")
+        got = [alone[alone.columns[-1]].iloc[0], crowd[crowd.columns[-1]].iloc[0],
+               mem["mem"].iloc[0], mem_crowd["mem"].iloc[0]]
+        assert got == [want] * 4, (pt, got, want)
+
+
+@pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
+def test_nearest_in_memory_matches_the_file_everywhere(fixture, request):
+    """Edges, corners, the raster's own border and interior points: both paths agree,
+    NaN for NaN (the east and far-row borders are outside the raster)."""
+    tif = request.getfixturevalue(fixture)
+    g = np.arange(-1.0, NX + 1.01, 0.5)
+    pts = _points([(x, y) for x in g for y in np.arange(-1.0, NY + 1.01, 0.5)])
+    a = sample_raster(pts, tif, method="nearest")
+    b = sample_raster(pts, _mem(tif), method="nearest")
+    va, vb = a[a.columns[-1]].to_numpy(), b["mem"].to_numpy()
+    assert np.isfinite(va).sum() > 100 and np.isnan(va).sum() > 20
+    np.testing.assert_array_equal(va, vb)
+
+
 def test_point_outside_raster_is_nan(north_up_tif):
     out = sample_raster(_points([(-5.0, 4.0), (2.3, 5.4)]), north_up_tif, method="nearest")
     v = out[out.columns[-1]].to_numpy()
@@ -248,7 +299,8 @@ def test_in_memory_dataarray_no_source(north_up_tif):
     lin = sample_raster(pts, mem, method="linear")["mem"].to_numpy()
     near = sample_raster(pts, mem, method="nearest")["mem"].to_numpy()
     np.testing.assert_allclose(lin[:2], [_exp(2.3, 5.4), _exp(6.0, 4.0)], rtol=1e-12)
-    np.testing.assert_allclose(near[:2], [_exp(2.5, 5.5), _exp(6.5, 4.5)], rtol=1e-12)
+    # (6.0, 4.0) is on a pixel corner: the floor rule gives the east, south pixel (north-up)
+    np.testing.assert_allclose(near[:2], [_exp(2.5, 5.5), _exp(6.5, 3.5)], rtol=1e-12)
     assert np.isnan(lin[2]) and np.isnan(near[2])  # outside -> NaN, not edge-snapped
 
 

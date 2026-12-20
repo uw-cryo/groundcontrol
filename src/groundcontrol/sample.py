@@ -84,13 +84,99 @@ METHOD_HALO = {"nearest": 0, "linear": 2}
 _PATH_ENV = {"GDAL_PAM_ENABLED": "YES", "GTIFF_POINT_GEO_IGNORE": False}
 
 #: what a caller can do when a DataArray cannot be read without changing its values
-_REMEDIES = "pass the file path, or call .compute() first"
+_REMEDIES = "pass the file path, or call .compute() or .load() first"
 
 
 def _in_memory(da: xr.DataArray) -> bool:
     """Whether the values of ``da`` are held in memory, by xarray's private
     ``Variable._in_memory`` flag. An array without the flag is treated as lazy."""
     return bool(getattr(da.variable, "_in_memory", False))
+
+
+#: xarray's wrappers around a lazily read backend array that change no value
+_PASS_THROUGH = ("MemoryCachedArray", "CopyOnWriteArray", "ImplicitToExplicitIndexingAdapter")
+
+
+def _whole_axis(k, n) -> bool:
+    return isinstance(k, slice) and k.indices(n) == (0, n, 1)
+
+
+def _backend_problem(d, src: str):
+    """Why the xarray lazy array ``d`` is not rioxarray's own read of every pixel of
+    ``src``, or ``None`` when it is. The read may select band index 0; any other
+    indexing, a warped read or another file is a problem."""
+    while type(d).__name__ in _PASS_THROUGH:
+        d = d.array
+    if type(d).__name__ != "LazilyIndexedArray":
+        return "its values are not a plain lazy read of a file"
+    w = d.array
+    if type(w).__name__ != "RasterioArrayWrapper" or getattr(w, "vrt_params", None) is not None:
+        return "its values are not rioxarray's plain read of a file"
+    key = getattr(d.key, "tuple", None)
+    shape = w.shape
+    if (key is None or len(key) != 3 or len(shape) != 3
+            or not (_whole_axis(key[0], shape[0]) or (isinstance(key[0], (int, np.integer))
+                                                      and key[0] == 0))
+            or not _whole_axis(key[1], shape[1]) or not _whole_axis(key[2], shape[2])):
+        return "it was indexed after the file was opened"
+    args = getattr(getattr(w, "manager", None), "_args", None)
+    if not args or str(args[0]) != str(src):
+        return "its values are read from another file"
+    return None
+
+
+def _band_getitem(layer, base: str, name: str) -> bool:
+    """Whether the dask graph layer ``name`` only selects band index 0 of each block
+    of the layer ``base``."""
+    try:
+        for key in layer:
+            task = layer[key]
+            ref, index = task.args
+            if (getattr(task.func, "__name__", None) != "getitem" or key[0] != name
+                    or ref.key != (base, 0) + tuple(key[1:])
+                    or index != (0, slice(None), slice(None))):
+                return False
+    except (AttributeError, TypeError, ValueError):
+        return False
+    return len(layer) > 0
+
+
+def _opener_problem(da: xr.DataArray, src: str):
+    """Why the lazy ``da`` is not provably the array ``rioxarray.open_rasterio``
+    returned for ``src``, or ``None`` when it is.
+
+    Without dask the array's backend must be rioxarray's read of the whole file,
+    with at most band index 0 selected. With dask the graph must be the opener's
+    own: its two layers ``original-open_rasterio-...`` and ``open_rasterio-...``,
+    and at most one more layer that only selects band index 0 of each block. The
+    backend in the original layer is then held to the same rule. Renaming the
+    array and editing its attributes keep the backend. Any computation, a shift,
+    a roll, a reversed or reassigned index, a rechunk or a persist does not, and
+    then the file is not known to hold the array's values. These are private
+    structures of xarray, rioxarray and dask; when they change, lazy arrays are
+    refused rather than guessed at."""
+    data = da.variable._data
+    if not type(data).__module__.startswith("dask"):
+        return _backend_problem(data, src)
+    try:
+        graph = data.__dask_graph__()
+        layers = dict(graph.layers)
+        name = data.name
+        base, extra = name, None
+        if not name.startswith("open_rasterio-"):
+            deps = graph.dependencies.get(name, set())
+            if len(deps) != 1:
+                return "its dask graph is not the opener's own"
+            base, extra = next(iter(deps)), name
+        if (not base.startswith("open_rasterio-")
+                or set(layers) != {base, "original-" + base} | ({extra} if extra else set())
+                or (extra and not _band_getitem(layers[extra], base, extra))):
+            return "its dask graph is not the opener's own"
+        orig = layers["original-" + base]
+        backend = orig["original-" + base]
+    except (AttributeError, KeyError, TypeError):
+        return "its dask graph is not the opener's own"
+    return _backend_problem(backend, src)
 
 
 def _is_remote(path: str) -> bool:
@@ -120,9 +206,11 @@ class _Grid:
     - A DataArray whose values are in memory is read by window slices, with its
       own coordinates, CRS and nodata. No whole-array copy is made. Its x and y
       coordinates must each be evenly spaced, with at least two of them.
-    - A lazy DataArray is read from its source file only when it is an untouched
-      view of that whole file: one band, the file's pixel centers to 1e-6 of a
-      pixel, the file's CRS. Anything else raises ``ValueError``.
+    - A lazy DataArray is read from its source file only when it is provably
+      the array ``rioxarray.open_rasterio`` returned for that file
+      (:func:`_opener_problem`), the file has one band, and the array holds the
+      file's pixel centers to 1e-6 of a pixel and the file's CRS. Anything else
+      raises ``ValueError``.
     """
 
     def __init__(self, r):
@@ -185,6 +273,7 @@ class _Grid:
     def _set_dataarray(self, da: xr.DataArray):
         src = da.encoding.get("source")
         self.name = da.name or (Path(src).stem if src else "sampled")
+        orig = da
         if "band" in da.dims:
             if da.sizes["band"] != 1:
                 raise ValueError(f"the sampler expects a single-band raster; got "
@@ -225,6 +314,12 @@ class _Grid:
             failed = "its coordinates are not the file's pixel centers"
         elif (da.rio.crs or None) != self.crs:
             failed = f"its CRS {da.rio.crs} is not the file's {self.crs}"
+        why = None if failed else _opener_problem(orig, src)
+        if why:
+            raise ValueError(f"the DataArray {self.name!r} is a lazy view of {src!r}, but it is "
+                             f"not provably the array rioxarray.open_rasterio returned for that "
+                             f"file ({why}); the file is not known to hold the array's values: "
+                             f"{_REMEDIES}")
         if failed:
             raise ValueError(f"the DataArray {self.name!r} is a lazy view of {src!r}, but "
                              f"{failed}; the file would not give the array's values: {_REMEDIES}")
@@ -620,10 +715,15 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
     - An xarray DataArray. An array whose values are in memory is sampled from
       those values, with its own coordinates, CRS and nodata, and is never
       copied whole. Its x and y coordinates must each be evenly spaced, with at
-      least two of them; any other array raises ``ValueError``. A lazy array is read from its source file only when it is an
-      untouched view of that whole file: one band, the file's pixel centers and
-      the file's CRS. Any other lazy array raises ``ValueError``; pass the path,
-      or call ``.compute()`` first.
+      least two of them; any other array raises ``ValueError``. A lazy array,
+      with or without dask, is read from its source file only when it is
+      provably the array ``rioxarray.open_rasterio`` returned for that file. The
+      array may have its one band selected, a new name, new attributes or a new
+      nodata. Any other operation after the open that leaves the array lazy,
+      such as a dask computation, shift, roll, reindexing, rechunk or persist,
+      makes it unprovable. The file must have one band, and the array
+      must hold the file's pixel centers and CRS. Any other lazy array raises
+      ``ValueError``; pass the path, or call ``.compute()`` or ``.load()`` first.
 
     A band with a scale other than 1 or an offset other than 0 raises
     ``ValueError``: its stored values are not heights, and nothing here
@@ -657,7 +757,8 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
     r : str/Path, rasterio dataset or xarray.DataArray
         Single-band raster; see :func:`sample_points` for what each kind means.
         A DataArray is sampled from its own values when they are in memory, and
-        from its source file only when it is an untouched lazy view of it.
+        from its source file only when it is provably the array
+        ``rioxarray.open_rasterio`` returned for that file.
     col : str
         Column holding point heights, used only when ``diff=True``.
     method : {'nearest', 'linear'}

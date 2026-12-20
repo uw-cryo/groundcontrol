@@ -184,6 +184,96 @@ def test_dataarray_rule_rows(tmp_path):
     assert np.isfinite(sample_points(rep, *q, points_crs="EPSG:32610")["value"]).all()
 
 
+def _plus_100_assigned(d):
+    d = d.copy()
+    d.data = d.data + 100.0
+    return d
+
+
+def _loaded_plus_100_rechunked(d):
+    d = d.load()
+    d.values[:] += 100.0
+    return d.chunk()
+
+
+#: operations after open_rasterio whose result keeps encoding["source"] but whose
+#: values the file does not hold (or is not known to hold)
+_MODIFIED_LAZY = {
+    "copy(data=+100)": lambda d: d.copy(data=d.data + 100.0),
+    ".data assigned +100": _plus_100_assigned,
+    "roll": lambda d: d.roll(x=5, roll_coords=False),
+    "shift": lambda d: d.shift(x=5),
+    "values flipped, same coords": lambda d: d.copy(data=d.data[..., ::-1, :]),
+    "map_blocks(+100)": lambda d: d.map_blocks(lambda b: b + 100.0, template=d),
+    "load, +100, chunk": _loaded_plus_100_rechunked,
+    "rechunk": lambda d: d.chunk({"x": 20}),
+    "persist": lambda d: d.persist(),
+}
+
+#: operations that keep the opener's own read of the file
+_KEPT_LAZY = {
+    "untouched": lambda d: d,
+    "squeeze": lambda d: d.squeeze("band", drop=True),
+    "isel(band=0)": lambda d: d.isel(band=0),
+    "rename, attrs, nodata": lambda d: d.rename("q").assign_attrs(k=1).rio.write_nodata(-1.0),
+}
+
+
+def _own_values(d, x, y):
+    d = d.squeeze("band", drop=True) if "band" in d.dims else d
+    return d.sel(x=xr.DataArray(x, dims="z"), y=xr.DataArray(y, dims="z"),
+                 method="nearest").values.astype("float64")
+
+
+def test_modified_dask_arrays_raise(tmp_path):
+    """A dask array opened with chunks and then changed keeps encoding["source"],
+    its coordinates and its CRS. Every such array raises: the file does not hold
+    its values. The opener's own array, with its band selected or with a new name,
+    attributes or nodata, is read from the file and gives its own values."""
+    pytest.importorskip("dask")
+    tif = _tif(tmp_path)
+    other = _write(tmp_path / "other.tif", np.zeros((80, 80)), _grid(80)[0])
+    x, y = np.array([X0 + 10.3, X0 + 65.6]), np.array([Y0 + 21.05, Y0 + 30.2])
+    for name, op in _MODIFIED_LAZY.items():
+        d = op(rioxarray.open_rasterio(tif, chunks=True))
+        assert d.encoding.get("source") and not gs._in_memory(d), name
+        for call in _every_entry_point(d, x, y):
+            with pytest.raises(ValueError, match="not provably the array rioxarray.open_rasterio "
+                                                 r"returned.*\.compute\(\) or \.load\(\)"):
+                call()
+    swapped = rioxarray.open_rasterio(tif, chunks=True)
+    swapped = swapped.copy(data=rioxarray.open_rasterio(other, chunks=True).data)
+    with pytest.raises(ValueError, match="not provably"):
+        sample_points(swapped, x, y, points_crs=UTM)
+    for name, op in _KEPT_LAZY.items():
+        d = op(rioxarray.open_rasterio(tif, chunks=True))
+        got = sample_points(d, x, y, points_crs=UTM, method="nearest")["value"]
+        np.testing.assert_array_equal(got, _own_values(d, x, y), err_msg=name)
+
+
+def test_reindexed_lazy_arrays_raise(tmp_path):
+    """Without dask: a lazily indexed array reversed and given the file's
+    coordinates back, or holding another file's backend, raises. Operations that
+    compute values load them, and the array is then sampled from its own values."""
+    tif = _tif(tmp_path)
+    other = _write(tmp_path / "other.tif", np.zeros((80, 80)), _grid(80)[0])
+    x, y = np.array([X0 + 10.3, X0 + 65.6]), np.array([Y0 + 21.05, Y0 + 30.2])
+    lazy = rioxarray.open_rasterio(tif)
+    rev = lazy.isel(x=slice(None, None, -1)).assign_coords(x=lazy.x)
+    swapped = lazy.copy(data=rioxarray.open_rasterio(other).variable._data)
+    for d, why in ((rev, "indexed after the file was opened"),
+                   (swapped, "read from another file")):
+        assert d.encoding.get("source") and not gs._in_memory(d)
+        for call in _every_entry_point(d, x, y):
+            with pytest.raises(ValueError, match=f"not provably.*{why}"):
+                call()
+    for name, op in list(_KEPT_LAZY.items()) + [("roll", lambda d: d.roll(x=5, roll_coords=False)),
+                                                ("+100", lambda d: d.copy(data=d.data + 100.0))]:
+        d = op(rioxarray.open_rasterio(tif))
+        got = sample_points(d, x, y, points_crs=UTM, method="nearest")["value"]
+        np.testing.assert_array_equal(got, _own_values(d, x, y), err_msg=name)
+
+
 def _every_entry_point(r, x, y):
     """One call of each entry point and method on ``r``."""
     import geopandas as gpd
@@ -219,7 +309,8 @@ def test_in_memory_array_with_uneven_coordinates_raises(tmp_path):
                                                  r"the largest departure .* [0-9.e+-]+ pixels"):
                 call()
     hand = xr.DataArray(np.ones((5, 6)), dims=("y", "x"),
-                        coords={"y": [5.5, 4.5, 3.5, 2.5, 1.5], "x": [0.5, 1.5, 2.5, 3.5, 4.5, 9.5]})
+                        coords={"y": [5.5, 4.5, 3.5, 2.5, 1.5],
+                                "x": [0.5, 1.5, 2.5, 3.5, 4.5, 9.5]})
     with pytest.raises(ValueError, match="x coordinates are not evenly spaced.*1.77778 pixels"):
         sample_points(hand.rio.write_crs(UTM), [1.0], [2.0], points_crs=UTM)
     for call in _every_entry_point(base, x, y):

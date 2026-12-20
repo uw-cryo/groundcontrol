@@ -32,13 +32,20 @@ absolute deviation, 1.4826 times the median absolute deviation.
   - An open rasterio dataset. It is used as the caller opened it and is left open, so one
     handle serves many calls. Its CRS and origin are then the caller's responsibility. A
     dataset opened at an overview level and a `WarpedVRT` are refused.
-  - An xarray DataArray. An array whose values are in memory is sampled from those values,
+  - An xarray DataArray whose values are in memory. It is sampled from those values,
     with its own coordinates, CRS and nodata, and is never copied whole. Its x coordinates
     must be evenly spaced, and so must its y coordinates, with at least two along each axis.
-    An array with uneven or single coordinates raises `ValueError`. A lazy array is read
-    from its source file only when it is an untouched view of the whole file. That means one
-    band, the file's pixel centers and the file's CRS. Any other lazy array raises
-    `ValueError`. The remedies are to pass the path, or to call `.compute()` first.
+    An array with uneven or single coordinates raises `ValueError`.
+  - A lazy DataArray, with or without dask, is read from its source file only when the
+    sampler can prove that it is the array `rioxarray.open_rasterio` returned for that file.
+    The array may have its one band selected, a new name, new attributes or a new nodata.
+    Any other operation after the open that leaves the array lazy makes the proof fail.
+    Examples are a dask computation, a shift, a roll, a reindexing, a rechunk and a persist.
+    The file must also have one band, and the array must hold the file's pixel
+    centers and the file's CRS. Any other lazy array raises `ValueError`. The remedies are
+    to pass the path, or to call `.compute()` or `.load()` first. The proof reads private
+    structures of xarray, rioxarray and dask. When those change, lazy arrays raise until the
+    sampler is updated.
 - **Scale and offset.** A band with a scale other than 1 or an offset other than 0 raises
   `ValueError`. Its stored values are not heights, and nothing here rescales them.
 - **Pixel-as-area and pixel-as-point files.** The `AREA_OR_POINT` tag is not read. GDAL

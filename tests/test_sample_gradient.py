@@ -137,6 +137,35 @@ def test_window_gradient_at_k1_is_the_classic_horn_formula():
     np.testing.assert_array_equal(horn_weights(1), [[1, 2, 1], [2, 0, 2], [1, 2, 1]])
 
 
+def _rect_windows(kx, ky, px, py, gx=GX, gy=GY, z0=1500.0, m=1):
+    c, r = np.meshgrid(np.arange(-kx, kx + 1), np.arange(-ky, ky + 1))
+    return np.repeat((z0 + gx * c * px + gy * r * py)[None], m, axis=0)
+
+
+@pytest.mark.parametrize("kx,ky", [(22, 18), (20, 10), (1, 2), (3, 1)])
+@pytest.mark.parametrize("px,py", [(1.0, -1.0), (0.9005, -1.1096), (-2.0, 3.0)])
+def test_window_gradient_on_rectangular_windows(kx, ky, px, py):
+    """A (2ky+1, 2kx+1) window on a plane gives the plane's gradient, full and
+    with pixels missing; the default weights are horn_weights(kx, ky)."""
+    Z = _rect_windows(kx, ky, px, py, m=2)
+    Z[1, 0, :] = np.nan                                  # the first row missing
+    gx, gy, count = window_gradient(Z, px, py)
+    np.testing.assert_allclose(gx, GX, rtol=0, atol=1e-10)
+    np.testing.assert_allclose(gy, GY, rtol=0, atol=1e-10)
+    assert count.tolist() == [(2 * kx + 1) * (2 * ky + 1), (2 * kx + 1) * 2 * ky]
+    w = horn_weights(kx, ky)
+    assert w.shape == (2 * ky + 1, 2 * kx + 1) and w[ky, kx] == 0
+    assert (w[ky, :] == 2).sum() == 2 * kx and (w[:, kx] == 2).sum() == 2 * ky
+    np.testing.assert_array_equal(window_gradient(Z, px, py, weights=w)[0], gx)
+
+
+def test_horn_weights_square_by_default():
+    for k in (1, 2, 7, 20):
+        np.testing.assert_array_equal(horn_weights(k), horn_weights(k, k))
+    with pytest.raises(ValueError, match="at least 1"):
+        horn_weights(2, 0)
+
+
 def test_window_gradient_stays_exact_on_a_plane_with_pixels_missing():
     """A block missing on one side: the plane's own gradient, not one inflated by
     the mean height (1500 here) times the asymmetry of what is left."""
@@ -170,8 +199,10 @@ def test_window_gradient_is_nan_when_the_pixels_do_not_fix_a_plane():
     assert np.isnan(gx[:3]).all() and np.isnan(gy[:3]).all()
     assert count.tolist() == [7, 2, 0, 49]
     assert np.isfinite(gx[3])
-    with pytest.raises(ValueError, match="2k\\+1"):
+    with pytest.raises(ValueError, match="2ky\\+1"):
         window_gradient(np.zeros((4, 4)), 1.0, -1.0)
+    with pytest.raises(ValueError, match="2ky\\+1"):
+        window_gradient(np.zeros((3, 4)), 1.0, -1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -318,8 +349,9 @@ def _reference_tif(tmp_path, px, n):
 
 @pytest.mark.parametrize("tag,px,n,k", [("1m", 1.0, 400, 20), ("3m", 3.0, 200, 7)])
 def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path, tag, px, n, k):
-    """300 points (pixel edges and centers, beside a nodata patch, outside and near
-    the border) sampled by a private pipeline's sampler: containing-pixel value, and
+    """Test 16 (this frozen fixture exists for a 40 m window only: k 20 on 1 m
+    and k 7 on 3 m pixels). 300 points (pixel edges and centers, beside a nodata
+    patch, outside and near the border) sampled by a private pipeline's sampler: containing-pixel value, and
     Horn slope and aspect over a 40 m window. The two sets of rules agree on windows
     with every pixel valid; there the numbers are the same to the last bit. Where they
     differ, this package's rule is the stated one (docs/sampling.md)."""

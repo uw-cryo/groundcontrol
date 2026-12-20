@@ -717,27 +717,31 @@ def _gather(grid: _Grid, row, col, inb, k: int, block: int):
             yield sub, P[ri, ci]
 
 
-def horn_weights(k: int) -> np.ndarray:
-    """Horn's weights on a ``(2k+1, 2k+1)`` window: 2 on the center row and the
-    center column, 1 elsewhere, 0 at the center pixel. At ``k = 1`` these are the
-    weights of the classic 3 x 3 Horn (1981) slope, the one ``gdaldem`` uses."""
-    k = int(k)
-    if k < 1:
-        raise ValueError(f"k must be at least 1, got {k}")
-    c, r = np.meshgrid(np.arange(-k, k + 1), np.arange(-k, k + 1))
+def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
+    """Horn's weights on a ``(2ky+1, 2k+1)`` window, ``ky = k`` by default: 2 on the
+    center row and the center column, 1 elsewhere, 0 at the center pixel. ``k`` is
+    the half-width along the columns and ``ky`` along the rows. At ``k = ky = 1``
+    these are the weights of the classic 3 x 3 Horn (1981) slope, the one
+    ``gdaldem`` uses."""
+    kx = int(k)
+    ky = kx if ky is None else int(ky)
+    if kx < 1 or ky < 1:
+        raise ValueError(f"half-widths must be at least 1, got k={kx}, ky={ky}")
+    c, r = np.meshgrid(np.arange(-kx, kx + 1), np.arange(-ky, ky + 1))
     w = np.where((r == 0) | (c == 0), 2.0, 1.0)
-    w[k, k] = 0.0
+    w[ky, kx] = 0.0
     return w
 
 
 def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     """Gradient of the weighted least-squares plane through each window.
 
-    ``Z`` is ``(m, 2k+1, 2k+1)`` (or one ``(2k+1, 2k+1)`` window), rows and
-    columns in the raster's stored order, NaN where there is no data.
+    ``Z`` is ``(m, 2ky+1, 2kx+1)`` (or one ``(2ky+1, 2kx+1)`` window), rows and
+    columns in the raster's stored order, NaN where there is no data. The
+    window may be rectangular.
     ``pixel_x`` is the x step per column and ``pixel_y`` the y step per row,
     signed as in a geotransform (``pixel_y < 0`` for a north-up raster).
-    ``weights`` default to :func:`horn_weights`.
+    ``weights`` default to :func:`horn_weights` of ``(kx, ky)``.
 
     Returns ``(dzdx, dzdy, count)``: the plane's slope along +x and +y, in z
     units per unit of ``pixel_x`` / ``pixel_y``, and the number of valid pixels
@@ -752,19 +756,23 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     result stays exact on a plane whatever is missing. A window whose valid
     pixels with a nonzero weight do not determine a plane (fewer than three of
     them, or all in one line; the default Horn weights give the center pixel
-    weight 0) returns NaN.
+    weight 0) returns NaN. This function fits partial windows;
+    :func:`sample_gradient` applies its full-window rule on top of it.
     """
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
     if single:
         Z = Z[None]
-    if Z.ndim != 3 or Z.shape[1] != Z.shape[2] or Z.shape[1] % 2 != 1 or Z.shape[1] < 3:
-        raise ValueError(f"windows must be (m, 2k+1, 2k+1) with k >= 1, got shape {Z.shape}")
-    k = (Z.shape[1] - 1) // 2
-    w = horn_weights(k) if weights is None else np.asarray(weights, dtype="float64")
+    if (Z.ndim != 3 or Z.shape[1] % 2 != 1 or Z.shape[2] % 2 != 1
+            or Z.shape[1] < 3 or Z.shape[2] < 3):
+        raise ValueError(f"windows must be (m, 2ky+1, 2kx+1) with kx, ky >= 1, got shape "
+                         f"{Z.shape}")
+    ky, kx = (Z.shape[1] - 1) // 2, (Z.shape[2] - 1) // 2
+    w = horn_weights(kx, ky) if weights is None else np.asarray(weights, dtype="float64")
     if w.shape != Z.shape[1:]:
         raise ValueError(f"weights shape {w.shape} does not match the window {Z.shape[1:]}")
-    c, r = np.meshgrid(np.arange(-k, k + 1, dtype="float64"), np.arange(-k, k + 1, dtype="float64"))
+    c, r = np.meshgrid(np.arange(-kx, kx + 1, dtype="float64"),
+                       np.arange(-ky, ky + 1, dtype="float64"))
     valid = np.isfinite(Z)
     W = np.where(valid, w[None], 0.0)
     Z0 = np.where(valid, Z, 0.0)

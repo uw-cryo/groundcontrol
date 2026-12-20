@@ -265,10 +265,17 @@ These changes apply to every mode.
   of Horn (1981): 2 on the center row and column, 1 elsewhere and 0 at the center. On a
   window with every pixel valid the fit equals the Horn formula. At `k = 1` the fit is the
   3 x 3 slope that `gdaldem` computes.
-- **Full windows only.** The gradient is NaN unless every pixel of the window is valid.
-  `count` reports the valid pixels. `window_gradient` fits partial windows for a caller that
-  wants them: it solves the three parameters of the plane together, and the result stays
-  exact on a plane.
+- **Full windows by default.** The gradient is NaN unless every pixel of the window is
+  valid. `count` and `valid_fraction` report the valid pixels and their share of the window.
+- **Partial windows on request.** `min_valid_fraction` below 1 accepts a window with that
+  share of valid pixels. The plane is then fitted on the pixels present. Its three parameters
+  are solved together, so the result stays exact on a plane. On real terrain the result is
+  the gradient of the valid part of the window, which is no longer centered on the point.
+  Use `valid_fraction` to tell those gradients apart. The point's own pixel has weight 0 in
+  the fit, so a point on a void pixel can get a gradient from its neighbors. No minimum count
+  applies: at 0, three valid pixels that are not in one line give a gradient, and it is as
+  noisy as those pixels. `window_gradient` is the same fit for a caller that holds the
+  windows as arrays.
 - **Returned.** `dzdx` and `dzdy` along the grid axes, in height units per CRS unit.
   `slope_grid` and `aspect_grid` from them, with the CRS linear unit and the height unit
   converted to meters; they are left out on a geographic raster. With `frame="true"`, also

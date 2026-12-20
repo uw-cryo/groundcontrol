@@ -32,7 +32,7 @@ dependencies = [
     "rasterio",
     "rioxarray",
     "xarray",          # imported directly by sample.py (rioxarray brings it; declared anyway)
-    "scipy",           # xarray .interp(method="linear") — sample.py's default method
+    "scipy",           # the regular-grid linear interpolator behind sample.py's default method
     "requests",
     "matplotlib",
     "matplotlib-scalebar",  # house scalebar standard (env figures.md 2026-08-11)

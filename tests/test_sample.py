@@ -350,54 +350,77 @@ def test_multiband_raster_rejected(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# radius neighborhood sampling (median / NMAD / n over cell centers in radius)
+# radius mode: the area-weighted disc of sample_kernel, radius in ground meters
 # ---------------------------------------------------------------------------
 
+def _disc_px(tif, x, y, radius):
+    """Radius of the disc in pixels of a 1 m grid: the radius over the ground
+    length of one pixel step, a geodesic between the step's ends."""
+    import pyproj
+    crs = pyproj.CRS(CRS)
+    to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs.to_2d(), always_xy=True)
+    lo1, la1 = to_geo.transform(x - 0.5, y)
+    lo2, la2 = to_geo.transform(x + 0.5, y)
+    return radius / crs.get_geod().inv(lo1, la1, lo2, la2)[2]
+
+
 @pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
-def test_radius_known_neighborhood_plus_pattern(fixture, request):
-    """radius=1.0 at a pixel center: the center + 4 rook neighbors, exactly."""
+def test_radius_known_neighborhood(fixture, request):
+    """radius=1.0 at a pixel center: the center pixel and the 8 pixels the disc
+    reaches. The weights are symmetric about the center, so on the plane the
+    median and the mean are the center value. The absolute deviations 0, 1, 2, 3, 5
+    carry weights 1, 2 w_d, 2 w_r, 2 w_r, 2 w_d with w_r about 0.46 and w_d about
+    0.08, so their weighted median is 2."""
     tif = request.getfixturevalue(fixture)
-    out = sample_raster(_points([(2.5, 5.5)]), tif, radius=1.0)
-    name = out.columns[-4]
-    assert list(out.columns[-4:]) == [name, f"{name}_nmad", f"{name}_n", f"{name}_mean"]
-    vals = [_exp(2.5, 5.5), _exp(1.5, 5.5), _exp(3.5, 5.5), _exp(2.5, 4.5), _exp(2.5, 6.5)]
-    assert out[f"{name}_n"].iloc[0] == 5
-    assert out[name].iloc[0] == pytest.approx(np.median(vals))
-    assert out[f"{name}_mean"].iloc[0] == pytest.approx(np.mean(vals))
-    # plane 2x+3y: |v - med| = [0, 2, 2, 3, 3] -> MAD 2 -> NMAD 2*1.4826
+    with pytest.warns(UserWarning, match="fewer than 10 pixels"):
+        out = sample_raster(_points([(2.5, 5.5)]), tif, radius=1.0)
+    name = out.columns[-5]
+    assert list(out.columns[-5:]) == [name, f"{name}_nmad", f"{name}_n", f"{name}_mean",
+                                      f"{name}_valid_fraction"]
+    assert out[f"{name}_n"].iloc[0] == 9
+    assert out[f"{name}_valid_fraction"].iloc[0] == 1.0
+    assert out[name].iloc[0] == pytest.approx(_exp(2.5, 5.5), abs=1e-9)
+    assert out[f"{name}_mean"].iloc[0] == pytest.approx(_exp(2.5, 5.5), abs=1e-9)
     assert out[f"{name}_nmad"].iloc[0] == pytest.approx(2 * 1.4826)
 
 
 def test_radius_single_pixel(north_up_tif):
-    out = sample_raster(_points([(2.5, 5.5)]), north_up_tif, radius=0.5)
+    """A disc inside the center pixel takes that pixel alone. The grid's scale
+    factor here is about 1.002, so a radius of 0.5 m would reach the neighbors."""
+    assert _disc_px(north_up_tif, X0 + 2.5, Y0 + 5.5, 0.49) < 0.5
+    out = sample_raster(_points([(2.5, 5.5)]), north_up_tif, radius=0.49)
     assert out["north_up_n"].iloc[0] == 1
     assert out["north_up"].iloc[0] == pytest.approx(_exp(2.5, 5.5))
     assert out["north_up_nmad"].iloc[0] == 0.0
 
 
-def test_radius_zero_neighborhood_fail_honest(north_up_tif):
-    """Point at a pixel corner, radius < half the pixel diagonal: NaN + n=0."""
+def test_radius_under_half_the_diagonal_at_a_corner(north_up_tif):
+    """A point on a pixel corner, radius 0.6: no pixel center is within the radius,
+    and the disc covers a quarter of each of the four pixels. The median of four
+    equal weights is the mean of the middle two, the corner's plane value."""
     out = sample_raster(_points([(3.0, 5.0)]), north_up_tif, radius=0.6)
-    assert out["north_up_n"].iloc[0] == 0
-    assert np.isnan(out["north_up"].iloc[0])
-    assert np.isnan(out["north_up_nmad"].iloc[0])
+    assert out["north_up_n"].iloc[0] == 4
+    assert out["north_up"].iloc[0] == pytest.approx(_exp(3.0, 5.0), abs=1e-9)
+    assert out["north_up_mean"].iloc[0] == pytest.approx(_exp(3.0, 5.0), abs=1e-9)
 
 
 def test_radius_excludes_nan_pixels_from_stats_and_n(nan_nodata_tif):
-    """NaN-nodata pixel inside the neighborhood: excluded from stats AND n."""
+    """NaN-nodata pixel at the center: left out of the statistics and of n. The
+    eight others are symmetric about the center, so the median and the mean are
+    the center's plane value. The deviations 1, 2, 3, 5 split the weight in half at
+    2, so their median is 2.5."""
     out = sample_raster(_points([(3.5, 5.5)]), nan_nodata_tif, radius=1.0)
-    # center pixel is the NaN one; the 4 rook neighbors remain
-    vals = [_exp(2.5, 5.5), _exp(4.5, 5.5), _exp(3.5, 4.5), _exp(3.5, 6.5)]
-    assert out["nan_nodata_n"].iloc[0] == 4
-    assert out["nan_nodata"].iloc[0] == pytest.approx(np.median(vals))
-    # |v - med| = [2, 2, 3, 3] -> MAD 2.5
+    assert out["nan_nodata_n"].iloc[0] == 8
+    assert 0.0 < out["nan_nodata_valid_fraction"].iloc[0] < 1.0
+    assert out["nan_nodata"].iloc[0] == pytest.approx(_exp(3.5, 5.5), abs=1e-9)
     assert out["nan_nodata_nmad"].iloc[0] == pytest.approx(2.5 * 1.4826)
-    assert out["nan_nodata_mean"].iloc[0] == pytest.approx(np.mean(vals))
+    assert out["nan_nodata_mean"].iloc[0] == pytest.approx(_exp(3.5, 5.5), abs=1e-9)
 
 
-def test_radius_keeps_pixels_exactly_on_the_circle(tmp_path):
-    """0.3 m pixels, a radius of two pixels at a pixel center: 13 centers are within
-    it, four of them exactly on it. Rounding in 0.6**2 must not drop those."""
+def test_radius_of_two_pixels_on_a_lattice(tmp_path):
+    """0.3 m pixels at an origin that is not a round number, a radius of two pixels
+    at pixel centers: the disc reaches 21 pixels, the 5 x 5 block less its corners,
+    at every point. Floating-point slivers of the next ring are not counted."""
     n, a = 30, 0.3
     tif = _write_tif(tmp_path / "third_r.tif", np.ones((n, n)),
                      Affine(a, 0.0, 500000.1, 0.0, -a, 4100000.7))
@@ -405,27 +428,26 @@ def test_radius_keeps_pixels_exactly_on_the_circle(tmp_path):
     pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(
         500000.1 + (j.ravel() + 0.5) * a, 4100000.7 - (i.ravel() + 0.5) * a), crs=CRS)
     out = sample_raster(pts, tif, radius=2 * a)
-    assert (out["third_r_n"] == 13).all()
-
-
-def test_radius_mean_is_nan_where_nothing_is_in_range(north_up_tif):
-    out = sample_raster(_points([(3.0, 5.0), (-5.0, 4.0)]), north_up_tif, radius=0.6)
-    assert out["north_up_n"].tolist() == [0, 0]
-    assert out["north_up_mean"].isna().all() and out["north_up"].isna().all()
-
-
-def test_radius_clipped_at_raster_edge(north_up_tif):
-    """Neighborhood clipped by the raster edge: fewer pixels, still finite."""
-    out = sample_raster(_points([(0.5, 0.5)]), north_up_tif, radius=1.0)
-    # only the corner pixel + its right and upper neighbors exist
-    assert out["north_up_n"].iloc[0] == 3
-    vals = [_exp(0.5, 0.5), _exp(1.5, 0.5), _exp(0.5, 1.5)]
-    assert out["north_up"].iloc[0] == pytest.approx(np.median(vals))
+    assert (out["third_r_n"] == 21).all()
+    assert (out["third_r_valid_fraction"] == 1.0).all()
 
 
 def test_radius_outside_raster_is_nan(north_up_tif):
-    out = sample_raster(_points([(-5.0, 4.0)]), north_up_tif, radius=1.0)
-    assert out["north_up_n"].iloc[0] == 0 and np.isnan(out["north_up"].iloc[0])
+    out = sample_raster(_points([(-5.0, 4.0), (3.0, 5.0)]), north_up_tif, radius=0.6)
+    assert out["north_up_n"].tolist() == [0, 4]
+    assert out["north_up_valid_fraction"].iloc[0] == 0.0
+    assert np.isnan(out["north_up_mean"].iloc[0]) and np.isnan(out["north_up"].iloc[0])
+    assert np.isfinite(out["north_up"].iloc[1])
+
+
+def test_radius_clipped_at_raster_edge(north_up_tif):
+    """A disc over the raster's corner pixel: the corner pixel, its two neighbors
+    and the diagonal one, with part of the disc beyond the edge. The corner pixel
+    holds more than half of the weight, so the median is its value."""
+    out = sample_raster(_points([(0.5, 0.5)]), north_up_tif, radius=1.0)
+    assert out["north_up_n"].iloc[0] == 4
+    assert 0.0 < out["north_up_valid_fraction"].iloc[0] < 1.0
+    assert out["north_up"].iloc[0] == pytest.approx(_exp(0.5, 0.5))
 
 
 def test_radius_tiled_matches_single_window(tmp_path):
@@ -441,7 +463,7 @@ def test_radius_tiled_matches_single_window(tmp_path):
     pts = _points(list(zip(xs, ys)))
     single = sample_raster(pts, tif, radius=2.5, block=4096)
     tiled = sample_raster(pts, tif, radius=2.5, block=16)
-    for suffix in ("", "_nmad", "_n", "_mean"):
+    for suffix in ("", "_nmad", "_n", "_mean", "_valid_fraction"):
         np.testing.assert_array_equal(single[f"rtiles{suffix}"].to_numpy(),
                                       tiled[f"rtiles{suffix}"].to_numpy())
 
@@ -453,7 +475,7 @@ def test_radius_in_memory_matches_windowed(north_up_tif):
     pts = _points([(2.5, 5.5), (0.5, 0.5), (7.9, 3.2)])
     a = sample_raster(pts, mem, radius=1.5)
     b = sample_raster(pts, north_up_tif, radius=1.5)
-    for suffix in ("", "_nmad", "_n", "_mean"):
+    for suffix in ("", "_nmad", "_n", "_mean", "_valid_fraction"):
         np.testing.assert_array_equal(a[f"north_up{suffix}"].to_numpy(),
                                       b[f"north_up{suffix}"].to_numpy())
 

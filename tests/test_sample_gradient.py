@@ -78,7 +78,7 @@ def _rand_points(n, lo, hi, seed=0):
 # sample_points: the array entry gives sample_raster's numbers
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("kw", [{"method": "nearest"}, {"method": "linear"}, {"radius": 2.5}])
+@pytest.mark.parametrize("kw", [{"method": "nearest"}, {"method": "linear"}])
 def test_sample_points_matches_sample_raster(tmp_path, kw):
     holes = (slice(30, 34), slice(40, 46))
     tif = _plane_tif(tmp_path, holes=holes)
@@ -88,11 +88,9 @@ def test_sample_points_matches_sample_raster(tmp_path, kw):
     ref = sample_raster(gpd.GeoDataFrame(geometry=gpd.points_from_xy(x, y), crs=UTM), tif, **kw)
     np.testing.assert_array_equal(got["value"], ref["plane"].to_numpy())
     assert np.isfinite(got["value"]).sum() > 200 and np.isnan(got["value"]).sum() > 5
-    if "radius" in kw:
-        for key, col in (("nmad", "plane_nmad"), ("n", "plane_n"), ("mean", "plane_mean")):
-            np.testing.assert_array_equal(got[key], ref[col].to_numpy())
-    else:
-        assert set(got) == {"value"}
+    assert set(got) == {"value"}
+    with pytest.raises(TypeError):
+        sample_points(tif, x, y, points_crs=UTM, radius=2.5)
 
 
 def test_sample_points_needs_the_points_crs_and_checks_it(tmp_path):

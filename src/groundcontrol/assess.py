@@ -569,7 +569,8 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     other units (``EPSG:6360``, US survey feet) it is converted with
     :func:`height_unit_factor`, so the ``_m`` statistics of
     :func:`summarize_dz` and the figures' meter labels hold.
-    Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n`` / ``h_<name>_mean``. NaN where the
+    Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n`` / ``h_<name>_mean`` /
+    ``h_<name>_valid_fraction``, with the radius in meters on the ground. NaN where the
     raster has nodata or the point is outside — points in a merge-mosaic gap
     (e.g. a missing DTM tile) stay NaN and are reported, never dropped.
     """
@@ -583,7 +584,8 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
                     to_m)
     for name, r in products.items():
         clash = [c for c in (f"h_{name}", f"dz_{name}",
-                             f"h_{name}_nmad", f"h_{name}_n", f"h_{name}_mean")
+                             f"h_{name}_nmad", f"h_{name}_n", f"h_{name}_mean",
+                             f"h_{name}_valid_fraction")
                  if c in out.columns]
         if clash:
             raise ValueError(
@@ -613,7 +615,7 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
                 "with an existing column (e.g. 'h_ell') breaks the rename — "
                 "rename the raster file")
         rename = {raster_col: f"h_{name}", diff_cols[0]: f"dz_{name}"}
-        for suffix in ("_nmad", "_n", "_mean"):
+        for suffix in ("_nmad", "_n", "_mean", "_valid_fraction"):
             if f"{raster_col}{suffix}" in new:
                 rename[f"{raster_col}{suffix}"] = f"h_{name}{suffix}"
         out = out.rename(columns=rename)

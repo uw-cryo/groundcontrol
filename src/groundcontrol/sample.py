@@ -61,7 +61,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 
-from groundcontrol.accuracy import NMAD_CONSTANT, med_nmad
+from groundcontrol.accuracy import NMAD_CONSTANT
 from groundcontrol.crs import (compare_frames, geographic_jacobian, grid_jacobian, grid_signature,
                                horizontal_2d, vertical_kind)
 
@@ -71,7 +71,6 @@ logger.addHandler(logging.NullHandler())
 #: slack on the closed bound of a radius, as a fraction of the radius: a pixel center
 #: exactly on the circle is inside where the coordinates resolve the slack (not for a
 #: pixel that is small against the coordinate: see docs/sampling.md)
-_BOUNDARY_TOL = 1e-9
 
 #: sampling method -> pixel halo added around each tile read (plan B11).
 METHOD_HALO = {"nearest": 0, "linear": 2}
@@ -414,40 +413,6 @@ def _mask_nodata(arr: np.ndarray, nodata) -> np.ndarray:
     return arr
 
 
-def _radius_stats(arr, xc, yc, xq, yq, radius):
-    """Per-point neighborhood stats over pixels whose CELL CENTERS fall within
-    ``radius`` of the point: (median, nmad, n, mean) arrays. ``xc``/``yc`` ascending;
-    ``arr`` already nodata-masked (non-finite pixels are excluded and not counted).
-    """
-    npt = len(xq)
-    med = np.full(npt, np.nan, dtype="float64")
-    nmad = np.full(npt, np.nan, dtype="float64")
-    cnt = np.zeros(npt, dtype="int64")
-    mean = np.full(npt, np.nan, dtype="float64")
-    # closed, with a slack (_BOUNDARY_TOL): 0.6 ** 2 is below
-    # 0.3 ** 2 + ... of the centers that sit exactly on the circle
-    reach = radius * (1.0 + _BOUNDARY_TOL)        # for the bounding rows and columns too
-    r2 = reach ** 2
-    for k in range(npt):
-        x, y = xq[k], yq[k]
-        i0 = np.searchsorted(yc, y - reach, side="left")
-        i1 = np.searchsorted(yc, y + reach, side="right")
-        j0 = np.searchsorted(xc, x - reach, side="left")
-        j1 = np.searchsorted(xc, x + reach, side="right")
-        if i0 >= i1 or j0 >= j1:
-            continue
-        dy = yc[i0:i1] - y
-        dx = xc[j0:j1] - x
-        within = (dx[None, :] ** 2 + dy[:, None] ** 2) <= r2
-        v = arr[i0:i1, j0:j1][within]
-        v = v[np.isfinite(v)]
-        if v.size:
-            med[k], nmad[k] = med_nmad(v)  # single source of the 1.4826 constant
-            cnt[k] = v.size
-            mean[k] = v.mean()
-    return med, nmad, cnt, mean
-
-
 
 #: a group read may take this many times the per-point window, per point, before it is
 #: split, and at least _MIN_CAP_PX pixels per point. For 41 x 41 windows on a 3000 x 3000
@@ -533,6 +498,11 @@ def _floor_index(q, step, edge0, n):
     return idx, finite & (idx >= 0) & (idx < n)
 
 
+#: the statistics of radius mode, and the median pixel count under which it warns
+_RADIUS_STATS = ("median", "nmad", "mean")
+_RADIUS_MIN_PIXELS = 10
+
+
 def _check_mode(method, radius) -> None:
     if radius is not None:
         if not (np.isfinite(radius) and radius > 0):
@@ -579,29 +549,17 @@ def _open_checked(r, points_crs, check_crs, declared_crs, height_kind=None,
     return grid
 
 
-def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int, radius=None):
-    """The point modes on a checked grid: a values array, or the ``(median, nmad, n,
-    mean)`` tuple in radius mode."""
+def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int):
+    """The point modes on a checked grid: one value per point."""
     n_pt = len(xs_pt)
     vals = np.full(n_pt, np.nan, dtype="float64")
-    r_med = np.full(n_pt, np.nan, dtype="float64")
-    r_nmad = np.full(n_pt, np.nan, dtype="float64")
-    r_cnt = np.zeros(n_pt, dtype="int64")
-    r_mean = np.full(n_pt, np.nan, dtype="float64")
-    if radius is not None:
-        grid.require_steps()
-        # every cell center within radius of a point inside its containing
-        # pixel is <= radius + one pixel away from that pixel's center
-        halo_c = int(np.ceil(radius / abs(grid.a))) + 1
-        halo_r = int(np.ceil(radius / abs(grid.e))) + 1
-    else:
-        halo_c = halo_r = METHOD_HALO[method]
+    halo_c = halo_r = METHOD_HALO[method]
     rows, cols, _, _, inb = grid.index(xs_pt, ys_pt)
     if inb.any():
         for idx, rr0, rr1, cc0, cc1 in _point_windows(
                 rows, cols, np.where(inb)[0], halo_r, halo_c, grid.H, grid.W, block):
             arr = grid.read(rr0, rr1, cc0, cc1)
-            if radius is None and method == "nearest":
+            if method == "nearest":
                 # the containing pixel by the raster's own index rule, read from the
                 # window as stored: no nearest-center search, so a point on a pixel
                 # edge gets one pixel whatever else the window holds
@@ -609,18 +567,14 @@ def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int, radius=None
                 continue
             xc, yc = grid.centers(rr0, rr1, cc0, cc1)
             arr, xc, yc = _ascending(arr, xc, yc)
-            if radius is not None:
-                r_med[idx], r_nmad[idx], r_cnt[idx], r_mean[idx] = _radius_stats(
-                    arr, xc, yc, xs_pt[idx], ys_pt[idx], radius)
-                continue
             da = xr.DataArray(arr, coords={"y": yc, "x": xc}, dims=("y", "x"))
             xq = xr.DataArray(xs_pt[idx], dims="z")
             yq = xr.DataArray(ys_pt[idx], dims="z")
             vals[idx] = da.interp(x=xq, y=yq, method=method).values
-    return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
+    return vals
 
 
-def sample_points(r, x, y, *, points_crs, method: str = "linear", radius=None,
+def sample_points(r, x, y, *, points_crs, method: str = "linear",
                   block: int = 4096, check_crs: bool = True, declared_crs=None,
                   height_kind: str | None = None, allow_vertical_mismatch: bool = False) -> dict:
     """:func:`sample_raster` for coordinate arrays: no GeoDataFrame in or out.
@@ -631,9 +585,8 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear", radius=None,
     against the raster's CRS exactly as a GeoDataFrame's would be: it is
     never assumed to equal the raster's.
 
-    Returns a dict of arrays, one value per point: ``{"value"}`` for
-    ``'nearest'`` and ``'linear'``; in radius mode ``"value"`` is the
-    neighborhood median, with ``"nmad"``, ``"n"`` and ``"mean"`` beside it.
+    Returns ``{"value": array}``, one value per point, for ``'nearest'`` and
+    ``'linear'``. Statistics over a neighborhood are :func:`sample_kernel`.
 
     ``r`` is one of these, single band, for every sampler in this module:
 
@@ -659,18 +612,15 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear", radius=None,
     When the raster reports no CRS, ``declared_crs`` is taken as its CRS, and
     that is logged.
     """
-    _check_mode(method, radius)
+    _check_mode(method, None)
     x, y = _xy_arrays(x, y)
     grid = _open_checked(r, points_crs, check_crs, declared_crs, height_kind,
                          allow_vertical_mismatch)
     try:
-        res = _points_core(grid, x, y, method, block, radius)
+        res = _points_core(grid, x, y, method, block)
     finally:
         grid.close()
-    if radius is None:
-        return {"value": res}
-    med, nmad, cnt, mean = res
-    return {"value": med, "nmad": nmad, "n": cnt, "mean": mean}
+    return {"value": res}
 
 
 def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: bool = False,
@@ -719,36 +669,37 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
     allow_vertical_mismatch : bool
         Accept a declared vertical conflict with a loud warning — expert use.
     radius : float, optional
-        Neighborhood sampling radius in raster CRS units (meters for projected
-        CRSs). Instead of interpolating at the exact point, gather every pixel
-        whose CELL CENTER falls within ``radius`` of the point and report
-        robust per-point stats: ``<name>`` = neighborhood median,
-        ``<name>_nmad`` (via :func:`groundcontrol.accuracy.med_nmad` — the
-        single 1.4826 source) and ``<name>_n`` = count of finite pixels used,
-        plus ``<name>_mean``, the plain mean of the same pixels (what a height
-        that is itself an average over a footprint should be compared with;
-        ``diff`` still uses the median).
-        Use case: the assessed product can carry inherent geolocation error
-        (e.g. a few meters for satellite-derived DEMs), so the pixel at the
-        nominal control-point location may not be the actual point; also for
-        before/after co-registration comparisons. Fail-honest: if zero cell
-        centers fall within ``radius`` the result is NaN with ``n=0`` — choose
-        ``radius >= ~0.71 * resolution`` (half the pixel diagonal) to guarantee
-        at least one center. Points outside the raster extent are NaN/0 even
-        if the radius overlaps the edge (consistent with interpolation mode).
+        Radius in meters on the ground of a disc around each point. Instead of
+        interpolating at the point, the column is the area-weighted median of
+        the pixels under the disc: :func:`sample_kernel` with
+        ``shape="ellipse"``, ``length = width = 2 radius``, ``frame="true"``,
+        ``stats=("median", "nmad", "mean")`` and ``min_valid_fraction=0.0``.
+        ``<name>`` is that median, ``<name>_nmad`` the weighted normalized
+        median absolute deviation, ``<name>_n`` the valid pixels with nonzero
+        weight, ``<name>_mean`` the area-weighted mean and
+        ``<name>_valid_fraction`` the share of the disc's weight on valid
+        pixels (exactly 1.0 when none is missing). ``diff`` uses the median.
+        The raster needs a CRS. A point outside the raster gets NaN, ``n`` 0
+        and ``valid_fraction`` 0.0.
 
-        Choosing a radius (owner guidance + empirical notes, 2026-07): scale
-        it to the ASSESSED product's geolocation class — near-zero (prefer
-        bilinear) for accurately-georeferenced lidar, ~3-4 m for ~3 m-class
-        satellite DSMs, larger for coarse products (e.g. 30 m global DEMs).
-        Empirically (0.5 m lidar DTM and 0.5 m satellite DSM, ~150 px per
-        neighborhood): the neighborhood median does NOT tighten checkpoint
-        NMAD — a *systematic* geolocation offset shifts the whole neighborhood
-        with the product, and only co-registration removes it. What radius
-        sampling buys instead: outlier/artifact robustness, comparison
-        stability before/after co-registration, and the per-point
-        ``<name>_nmad`` as a local roughness/quality flag (useful for
-        filtering assessment points).
+        The median and NMAD need tens of pixels. Over a few pixels the median is
+        one pixel's value and jumps as the point moves, so a ``UserWarning`` is
+        raised once per call when the median ``<name>_n`` over the valid points
+        is under 10. On pixels larger than the radius use ``method="linear"``,
+        or a larger radius. The mean is the right comparison for a height that
+        is itself an average over a footprint.
+
+        Use case: the assessed product can carry geolocation error (a few
+        meters for satellite-derived DEMs), so the pixel at the nominal point
+        may not be the right one; also for comparisons before and after
+        co-registration. Scale the radius to the assessed product's
+        geolocation class: near zero (prefer bilinear) for accurately
+        georeferenced lidar, about 3 to 4 m for 3 m-class satellite DSMs,
+        larger for coarse products. A systematic geolocation offset shifts the
+        whole neighborhood with the product, so the neighborhood median does
+        not tighten checkpoint NMAD; only co-registration removes the offset.
+        What radius sampling buys instead is robustness to outliers and
+        artifacts, and the per-point ``<name>_nmad`` as a local roughness flag.
 
     Returns
     -------
@@ -756,7 +707,7 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         Copy of ``gdf`` with a column named after the raster (``r.name`` or
         the file stem; ``'sampled'`` when anonymous), NaN where the raster has
         nodata or the point falls outside it. Radius mode adds ``<name>_nmad``,
-        ``<name>_n`` and ``<name>_mean`` alongside.
+        ``<name>_n``, ``<name>_mean`` and ``<name>_valid_fraction`` alongside.
     """
     _check_mode(method, radius)
     grid = _open_checked(r, gdf.crs, check_crs, declared_crs, height_kind,
@@ -766,18 +717,31 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         out = gdf.copy()
         xs_pt = out.geometry.x.to_numpy(dtype="float64")
         ys_pt = out.geometry.y.to_numpy(dtype="float64")
-        res = _points_core(grid, xs_pt, ys_pt, method, block, radius)
+        if radius is None:
+            vals = _points_core(grid, xs_pt, ys_pt, method, block)
+        else:
+            n_pt = len(xs_pt)
+            k = _kernel_core(grid, xs_pt, ys_pt, "ellipse", np.full(n_pt, 2.0 * radius),
+                             np.full(n_pt, 2.0 * radius), np.zeros(n_pt), _RADIUS_STATS, 0.0,
+                             "true", block)
     finally:
         grid.close()
     if radius is None:
-        vals = res
         out[name] = vals
     else:
-        vals, nmad, cnt, mean = res
+        vals = k["median"]
         out[name] = vals
-        out[f"{name}_nmad"] = nmad
-        out[f"{name}_n"] = cnt
-        out[f"{name}_mean"] = mean
+        out[f"{name}_nmad"] = k["nmad"]
+        out[f"{name}_n"] = k["count"]
+        out[f"{name}_mean"] = k["mean"]
+        out[f"{name}_valid_fraction"] = k["valid_fraction"]
+        n_used = k["count"][np.isfinite(vals)]
+        if n_used.size and np.median(n_used) < _RADIUS_MIN_PIXELS:
+            warnings.warn(
+                f"sample_raster(radius={radius:g}): the median {name}_n is "
+                f"{np.median(n_used):g}; the neighborhood median of fewer than "
+                f"{_RADIUS_MIN_PIXELS} pixels is one pixel's value; use method=\"linear\" at "
+                "this pixel size, or a larger radius", UserWarning, stacklevel=2)
     logger.info("sampled %s at %d points (%s): %d valid", name, len(out),
                 f"radius={radius}" if radius is not None else method,
                 int(np.isfinite(vals).sum()))
@@ -1568,39 +1532,45 @@ def sample_kernel(r, x, y, *, points_crs, shape, length, width, azimuth=None,
                                   azimuth, min_valid_fraction)
     grid = _open_checked(r, points_crs, check_crs, declared_crs, height_kind,
                          allow_vertical_mismatch)
+    try:
+        return _kernel_core(grid, x, y, shape, L, Wd, az, stats, mvf, frame, block)
+    finally:
+        grid.close()
+
+
+def _kernel_core(grid, x, y, shape, L, Wd, az, stats, mvf, frame, block):
+    """:func:`sample_kernel` on an open, checked grid with validated arguments."""
+    n = x.size
     out = {"count": np.zeros(n, dtype="int64"), "valid_fraction": np.zeros(n),
            "off_x": np.full(n, np.nan), "off_y": np.full(n, np.nan)}
     for name in stats:
         out[name] = np.full(n, np.nan)
-    try:
-        kind = _check_frame(frame, grid.crs)
-        grid.require_steps()
-        row, col, du, dv, inb = grid.index(x, y)
-        pin = np.where(inb)[0]
-        if not pin.size:
-            return out
-        if frame == "true":
-            A = _local_map(grid.crs, kind, x[pin], y[pin])
-        else:
-            A = np.broadcast_to(np.eye(2), (pin.size, 2, 2))
-        G = A / np.array([grid.a, grid.e])[None, :, None]
-        Bk = _kernel_frame(G, L[pin], Wd[pin], az[pin])
-        kc, kr = _kernel_reach(Bk, shape)
-        pos = np.full(n, -1)
-        pos[pin] = np.arange(pin.size)
-        for kcv, krv in sorted(set(zip(kc.tolist(), kr.tolist()))):
-            sel = pin[(kc == kcv) & (kr == krv)]
-            for idx, Z in _gather(grid, row, col, sel, kcv, krv, block, _KERNEL_PX_BYTES):
-                w = _floor_weights(_kernel_weights(du[idx], dv[idx], Bk[pos[idx]], shape,
-                                                   kcv, krv))
-                m = len(idx)
-                jc = np.arange(-kcv, kcv + 1)[None, None, :] + 0.5 - du[idx][:, None, None]
-                ir = np.arange(-krv, krv + 1)[None, :, None] + 0.5 - dv[idx][:, None, None]
-                dx = np.broadcast_to(jc * grid.a, w.shape).reshape(m, -1)
-                dy = np.broadcast_to(ir * grid.e, w.shape).reshape(m, -1)
-                res = _kernel_stats(Z.reshape(m, -1), w.reshape(m, -1), stats, mvf, dx, dy)
-                for key, v in res.items():
-                    out[key][idx] = v
-    finally:
-        grid.close()
+    kind = _check_frame(frame, grid.crs)
+    grid.require_steps()
+    row, col, du, dv, inb = grid.index(x, y)
+    pin = np.where(inb)[0]
+    if not pin.size:
+        return out
+    if frame == "true":
+        A = _local_map(grid.crs, kind, x[pin], y[pin])
+    else:
+        A = np.broadcast_to(np.eye(2), (pin.size, 2, 2))
+    G = A / np.array([grid.a, grid.e])[None, :, None]
+    Bk = _kernel_frame(G, L[pin], Wd[pin], az[pin])
+    kc, kr = _kernel_reach(Bk, shape)
+    pos = np.full(n, -1)
+    pos[pin] = np.arange(pin.size)
+    for kcv, krv in sorted(set(zip(kc.tolist(), kr.tolist()))):
+        sel = pin[(kc == kcv) & (kr == krv)]
+        for idx, Z in _gather(grid, row, col, sel, kcv, krv, block, _KERNEL_PX_BYTES):
+            w = _floor_weights(_kernel_weights(du[idx], dv[idx], Bk[pos[idx]], shape,
+                                               kcv, krv))
+            m = len(idx)
+            jc = np.arange(-kcv, kcv + 1)[None, None, :] + 0.5 - du[idx][:, None, None]
+            ir = np.arange(-krv, krv + 1)[None, :, None] + 0.5 - dv[idx][:, None, None]
+            dx = np.broadcast_to(jc * grid.a, w.shape).reshape(m, -1)
+            dy = np.broadcast_to(ir * grid.e, w.shape).reshape(m, -1)
+            res = _kernel_stats(Z.reshape(m, -1), w.reshape(m, -1), stats, mvf, dx, dy)
+            for key, v in res.items():
+                out[key][idx] = v
     return out

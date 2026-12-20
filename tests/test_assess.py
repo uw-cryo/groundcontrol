@@ -120,12 +120,13 @@ def test_sample_products_radius_columns(tmp_path):
     dsm = _plane_tif(tmp_path)
     pts = _landed([0.0, 0.0, 0.0, 0.0])
     out = sample_products(pts, {"DSM": dsm}, radius=1.5)
-    assert {"h_DSM", "h_DSM_nmad", "h_DSM_n", "h_DSM_mean", "dz_DSM"} <= set(out.columns)
+    assert {"h_DSM", "h_DSM_nmad", "h_DSM_n", "h_DSM_mean", "h_DSM_valid_fraction",
+            "dz_DSM"} <= set(out.columns)
     assert not [c for c in out.columns if c.endswith("_mean") and c != "h_DSM_mean"]
     assert (out["h_DSM_n"] > 0).all()
 
 
-@pytest.mark.parametrize("stem", ["dsm_mean", "dsm_n", "dsm_nmad"])
+@pytest.mark.parametrize("stem", ["dsm_mean", "dsm_n", "dsm_nmad", "dsm_valid_fraction"])
 @pytest.mark.parametrize("radius", [None, 1.5])
 def test_sample_products_takes_a_raster_named_like_a_statistic(tmp_path, stem, radius):
     """The sampled column is found by its name, not by what its name ends in."""
@@ -135,7 +136,7 @@ def test_sample_products_takes_a_raster_named_like_a_statistic(tmp_path, stem, r
     assert {"h_DSM", "dz_DSM"} <= set(out.columns) and stem not in out.columns
     assert np.isfinite(out["h_DSM"]).all()
     if radius is not None:
-        assert {"h_DSM_nmad", "h_DSM_n", "h_DSM_mean"} <= set(out.columns)
+        assert {"h_DSM_nmad", "h_DSM_n", "h_DSM_mean", "h_DSM_valid_fraction"} <= set(out.columns)
         assert out["h_DSM_n"].dtype.kind == "i" and out["h_DSM_mean"].dtype.kind == "f"
 
 

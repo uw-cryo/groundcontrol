@@ -1867,6 +1867,60 @@ def grid_jacobian(crs_like, lon, lat, h=0.0):
     return J
 
 
+#: latitude (deg) beyond which geographic_jacobian refuses. A sampler maps a kernel with
+#: one linear map at its center; on a geographic raster the corner of a 300 x 100 m
+#: kernel then misses its true position by 0.13 m at 89 degrees, and by more beyond.
+_GEOGRAPHIC_LAT_LIMIT = 89.0
+
+
+def geographic_jacobian(crs_like, lon, lat):
+    """Local map ``A`` (shape ``(..., 2, 2)``) from a true ENU ground displacement to the
+    coordinates of a geographic CRS.
+
+    ``d_geo = A @ [d_e, d_n]`` for a metric displacement at geodetic latitude
+    ``lat`` (degrees). ``A[0, 0] = 1 / (N cos(lat))`` is the CRS's angular unit of
+    longitude per meter east. ``A[1, 1] = 1 / M`` is its angular unit of latitude per
+    meter north. The off-diagonal terms are zero. Row 0 is always longitude and row 1
+    always latitude, whatever axis order the CRS declares, the same convention as
+    :func:`grid_jacobian`. ``N`` and ``M`` are the prime-vertical and meridian radii of
+    curvature of the CRS's own ellipsoid, which may be a sphere. The map is taken at
+    height 0, on the ellipsoid. Radians are converted with the CRS's own angular unit
+    factor. ``lon`` is not used; it is accepted so that the call matches
+    :func:`grid_jacobian`.
+
+    Raises ``ValueError`` for ``|lat| > 89``, and for a CRS that is not geographic.
+    A non-finite input gives NaN.
+    """
+    crs = pyproj.CRS(crs_like)
+    if crs.is_compound:
+        crs = next((c for c in crs.sub_crs_list if c.is_geographic), None)
+    if crs is None or not crs.is_geographic:
+        raise ValueError(f"geographic_jacobian needs a geographic CRS, got "
+                         f"{pyproj.CRS(crs_like).name!r}")
+    per_unit = {ax.unit_conversion_factor for ax in crs.axis_info[:2]}
+    if len(per_unit) != 1:
+        raise ValueError(f"geographic_jacobian needs one angular unit on both axes, got "
+                         f"{[ax.unit_name for ax in crs.axis_info[:2]]} in {crs.name!r}")
+    rad_per_unit = per_unit.pop()
+    lon, lat = np.broadcast_arrays(np.asarray(lon, dtype=float), np.asarray(lat, dtype=float))
+    finite = np.isfinite(lon) & np.isfinite(lat)
+    if np.any(np.abs(lat[finite]) > _GEOGRAPHIC_LAT_LIMIT):
+        raise ValueError(
+            f"geographic_jacobian refuses |lat| > {_GEOGRAPHIC_LAT_LIMIT} degrees: one linear "
+            "map per kernel is not good enough that close to a pole")
+    a, e2 = _ellipsoid_params(crs)
+    phi = np.radians(lat)
+    w = np.sqrt(1.0 - e2 * np.sin(phi) ** 2)
+    m = a * (1.0 - e2) / w ** 3                     # meridian radius of curvature
+    n = a / w                                       # prime-vertical radius of curvature
+    J = np.zeros(lat.shape + (2, 2))
+    with np.errstate(invalid="ignore"):
+        J[..., 0, 0] = 1.0 / (n * np.cos(phi)) / rad_per_unit
+        J[..., 1, 1] = 1.0 / m / rad_per_unit
+    J[~finite] = np.nan
+    return J
+
+
 def _mat2_apply(A, u, v):
     return A[..., 0, 0] * u + A[..., 0, 1] * v, A[..., 1, 0] * u + A[..., 1, 1] * v
 

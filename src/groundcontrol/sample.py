@@ -1290,7 +1290,8 @@ def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
 def _constant_windows(Z, valid=None):
     """For each window of ``Z`` (m, rows, cols): True where it has a valid pixel and
     every valid pixel holds the same value. ``valid`` is ``np.isfinite(Z)`` where the
-    caller already has it."""
+    caller already has it. ``Z`` is float64, as every reader here returns it, so 64-bit
+    integers beyond 2**53 that float64 cannot tell apart compare as equal."""
     if valid is None:
         valid = np.isfinite(Z)
     ax = (1, 2)

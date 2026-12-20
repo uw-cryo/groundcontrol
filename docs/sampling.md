@@ -273,7 +273,9 @@ These changes apply to every mode.
   valid. `count` and `valid_fraction` report the valid pixels and their share of the window.
 - **Constant windows.** A window whose valid pixels all hold one value has gradient and
   slope exactly 0 and aspect NaN, for any height data type. `constant` is True for such a
-  window, also where the gradient itself is NaN. In a lidar DEM a constant window usually
+  window, also where the gradient itself is NaN. Heights are compared as the float64 values
+  the sampler reads, so 64-bit integers beyond 2^53 that differ by less than float64 can
+  hold compare as equal. In a lidar DEM a constant window usually
   marks a hydro-flattened surface, which holds an assigned level and not a measured one. A
   caller that excludes those points should test `constant`. A slope of exactly 0 is a weaker
   test, because a window of integer heights that is not constant can also sum to exactly 0.

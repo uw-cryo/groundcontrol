@@ -547,3 +547,109 @@ def test_full_window_rule(tmp_path):
     assert g["count"].tolist() == [80, 81, 63, 63, 54]
     assert np.isnan(g["dzdx"][[0, 2, 3, 4]]).all() and np.isnan(g["dzdy"][[0, 2, 3, 4]]).all()
     np.testing.assert_allclose(g["dzdx"][1], GX, atol=1e-10)
+
+
+# ---------------------------------------------------------------------------
+# geographic and foot rasters
+# ---------------------------------------------------------------------------
+
+FT_US = 0.3048006096012192
+
+
+def _unit_rasters(tmp_path, lon=-118.3, lat=34.1):
+    """The same true-east/north plane on a UTM meter raster, a California zone 5
+    US-foot raster with heights in US feet, and an EPSG:4326 raster with heights
+    in meters, all with pixels of about 1 m."""
+    utm, xu, yu, _ = enu_plane(tmp_path / "utm.tif", "EPSG:32611", lon, lat, 1.0, 1.0, 61, 61,
+                               B_E, C_N)
+    ft, xf, yf, _ = enu_plane(tmp_path / "ft.tif", "EPSG:2229", lon, lat, 3.0, 3.0, 61, 61,
+                              B_E, C_N, height_unit=FT_US)
+    geo, xg, yg, _ = enu_plane(tmp_path / "geo.tif", "EPSG:4326", lon, lat, 1e-5, 1e-5, 61, 61,
+                               B_E, C_N)
+    return {"utm": (utm, "EPSG:32611", xu, yu, {}),
+            "ft": (ft, "EPSG:2229", xf, yf, {"declared_crs": "EPSG:2229+6360"}),
+            "geo": (geo, "EPSG:4326", xg, yg, {})}
+
+
+def test_meter_foot_and_degree_rasters_give_one_ground_gradient(tmp_path):
+    """Test 9, gradient part. A US-foot grid with US-foot heights (declared by a
+    compound CRS) and a degree raster give the plane's dzde, dzdn, as the meter
+    raster does, within 1e-6 relative."""
+    for name, (tif, crs, xm, ym, kw) in _unit_rasters(tmp_path).items():
+        d = 1e-7 if name == "geo" else 0.1
+        g = sample_gradient(tif, [xm, xm + d], [ym, ym - d], points_crs=crs, length=20.0, **kw)
+        np.testing.assert_allclose(g["dzde"], B_E, rtol=1e-6, err_msg=name)
+        np.testing.assert_allclose(g["dzdn"], C_N, rtol=1e-6, err_msg=name)
+        np.testing.assert_allclose(g["window_x"], 21.0, atol=2.0, err_msg=name)
+        if name == "geo":
+            assert "slope_grid" not in g
+        else:
+            # slope_grid converts both units to meters: on these grids it is within
+            # the scale factor (1e-3) of the true slope
+            np.testing.assert_allclose(g["slope_grid"], g["slope_true"], rtol=2e-3, err_msg=name)
+
+
+def test_foot_heights_without_their_unit_are_taken_as_meters(tmp_path):
+    """The same foot raster with a 2-D header and no declaration: heights are taken
+    as meters (logged), so the ground gradient is 1 / 0.3048 too steep. This is the
+    published rule of assess.height_unit_factor."""
+    tif, crs, xm, ym, _ = _unit_rasters(tmp_path)["ft"]
+    g = sample_gradient(tif, [xm], [ym], points_crs=crs, length=20.0)
+    np.testing.assert_allclose(g["dzde"], B_E / FT_US, rtol=1e-6)
+
+
+def _sine(tmp_path, crs, T, n_cols, n_rows, name):
+    """z = 1500 + 20 sin(E / 37) cos(N / 53) in a topocentric frame at the
+    raster's center."""
+    from _sampling_helpers import topocentric
+
+    j, i = np.meshgrid(np.arange(n_cols), np.arange(n_rows))
+    xc, yc = T.c + (j + 0.5) * T.a, T.f + (i + 0.5) * T.e
+    xm, ym = T.c + (n_cols // 2 + 0.5) * T.a, T.f + (n_rows // 2 + 0.5) * T.e
+    c = pyproj.CRS(crs)
+    lon0, lat0 = pyproj.Transformer.from_crs(c, c.geodetic_crs.to_2d(), always_xy=True).transform(
+        xm, ym)
+    e, nn = topocentric(crs, lon0, lat0)(xc, yc)
+    z = 1500.0 + 20.0 * np.sin(e / 37.0) * np.cos(nn / 53.0)
+    return _write(tmp_path / name, z, T, crs=crs), z, xm, ym
+
+
+@pytest.mark.parametrize("case", ["1x2m", "nad83_1e-5deg"])
+def test_non_square_and_geographic_pixels(tmp_path, case):
+    """Test 18. On 1 x 2 m pixels and on 1e-5 degree pixels at latitude 36.1
+    (0.90 x 1.11 m on the ground) a 40 m window has kx != ky, each axis spans
+    0 to 2 ground pixels more than the request (plus the EPS_K margin), and the
+    gradient equals window_gradient applied here to the same pixels."""
+    if case == "1x2m":
+        crs, T = "EPSG:32611", Affine(1.0, 0, 560000.0, 0, -2.0, 4100000.0)
+    else:
+        crs, T = "EPSG:4269", Affine(1e-5, 0, -117.0005, 0, -1e-5, 36.1005)
+    tif, z, xm, ym = _sine(tmp_path, crs, T, 101, 101, "s.tif")
+    g = sample_gradient(tif, [xm], [ym], points_crs=crs, length=40.0)
+    kx, ky = int(g["kx"][0]), int(g["ky"][0])
+    assert kx != ky
+    gx_m, gy_m = _oracle_ground_pixel(crs, xm, ym, T.a, T.e)
+    for w, gm, k in ((g["window_x"][0], gx_m, kx), (g["window_y"][0], gy_m, ky)):
+        assert -1e-9 <= w - 40.0 <= 2 * gm + 40.0 * 2e-3, (w, gm)
+        np.testing.assert_allclose(w, (2 * k + 1) * gm, rtol=1e-8)
+    r, c = 50, 50                                          # the middle pixel
+    Z = z[r - ky:r + ky + 1, c - kx:c + kx + 1]
+    ex, ey, _ = window_gradient(Z, T.a, T.e)
+    np.testing.assert_allclose([g["dzdx"][0], g["dzdy"][0]], [ex, ey], rtol=1e-12)
+    if case == "nad83_1e-5deg":
+        assert (kx, ky) == (22, 18)
+        np.testing.assert_allclose(gx_m, 0.9005, atol=5e-5)
+
+
+@pytest.mark.parametrize("lat", [36.1, 70.0])
+@pytest.mark.parametrize("arcsec", [1.0, 3.0])
+def test_true_gradient_on_degree_rasters(tmp_path, lat, arcsec):
+    """The topocentric plane on EPSG:4326 rasters of 1 and 3 arc-second pixels:
+    dzde, dzdn within 1e-6 relative of the plane's coefficients."""
+    px = arcsec / 3600.0
+    tif, xm, ym, _ = enu_plane(tmp_path / "g.tif", "EPSG:4326", 20.0, lat, px, px, 31, 31,
+                               B_E, C_N)
+    g = sample_gradient(tif, [xm, xm + px * 0.01], [ym, ym + px * 0.01], points_crs="EPSG:4326",
+                        k=2)
+    np.testing.assert_allclose(g["dzde"], B_E, rtol=1e-6)
+    np.testing.assert_allclose(g["dzdn"], C_N, rtol=1e-6)

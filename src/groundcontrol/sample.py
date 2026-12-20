@@ -58,8 +58,8 @@ import xarray as xr
 from rasterio.windows import Window
 
 from groundcontrol.accuracy import med_nmad
-from groundcontrol.crs import (compare_frames, grid_jacobian, grid_signature, horizontal_2d,
-                               vertical_kind)
+from groundcontrol.crs import (compare_frames, geographic_jacobian, grid_jacobian, grid_signature,
+                               horizontal_2d, vertical_kind)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -865,6 +865,19 @@ def _point_jacobian(crs, x, y):
     return A
 
 
+def _local_map(crs, kind, x, y):
+    """The map ``A`` from true east/north meters to CRS units at each point:
+    :func:`groundcontrol.crs.grid_jacobian` on a projected raster and
+    :func:`groundcontrol.crs.geographic_jacobian` on a geographic one. On a
+    geographic raster ``x`` is longitude and ``y`` latitude, in the CRS's angular
+    unit, as GDAL's geotransform gives them."""
+    if kind == "projected":
+        return _point_jacobian(crs, x, y)
+    h = horizontal_2d(crs)
+    deg_per_unit = np.degrees(h.axis_info[0].unit_conversion_factor)
+    return geographic_jacobian(h, x * deg_per_unit, y * deg_per_unit)
+
+
 def _height_factor(crs) -> float:
     """Meters per unit of the raster's heights (:func:`groundcontrol.assess.height_unit_factor`).
     A CRS with no height axis is taken as meters, and that is logged."""
@@ -948,12 +961,14 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
       to meters. The aspect is the downhill direction, clockwise from GRID
       north, as ``gdaldem aspect`` reports it, and NaN on flat ground. On a
       raster with no CRS the gradient is used as it is, so the heights and the
-      grid are taken to share a unit.
+      grid are taken to share a unit. They are left out on a geographic raster.
     - ``dzde``, ``dzdn``, ``slope_true``, ``aspect_true`` (``frame="true"``
       only): the gradient toward true east and north in meters per meter, and
       the slope and aspect from it. The aspect is measured from TRUE north.
       The map from the grid is :func:`groundcontrol.crs.grid_jacobian` at each
-      point. On a grid with a scale factor or a meridian convergence the true
+      point on a projected raster and :func:`groundcontrol.crs.geographic_jacobian`
+      on a geographic one, so degree and foot rasters give the same ground
+      gradient as meter rasters. On a grid with a scale factor or a meridian convergence the true
       and grid values differ: the aspects by the convergence, the slopes by
       the scale factor.
     - ``count``: the valid pixels in the window.
@@ -990,7 +1005,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         A = None
         if pin.size and kind != "none":
             try:
-                A = _point_jacobian(grid.crs, x[pin], y[pin])
+                A = _local_map(grid.crs, kind, x[pin], y[pin])
             except (NotImplementedError, ValueError) as err:
                 if frame == "true":
                     raise

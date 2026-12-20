@@ -90,3 +90,16 @@ def test_angular_unit_of_the_crs():
     a_gr = geographic_jacobian("EPSG:4807", 2.0, 46.0)
     np.testing.assert_allclose(a_gr[0, 0], a_deg[0, 0] * 400 / 360, rtol=1e-12)
     np.testing.assert_allclose(a_gr[1, 1], a_deg[1, 1] * 400 / 360, rtol=1e-12)
+
+
+@pytest.mark.parametrize("crs", ["+proj=longlat +datum=WGS84 +axis=wnu",
+                                 "+proj=longlat +datum=WGS84 +axis=esu",
+                                 "IAU_2015:49901"])
+def test_refuses_west_or_south_positive_axes(crs):
+    """The map is positive on its diagonal, which is right only when longitude grows
+    east and latitude grows north. A CRS with a west-positive or south-positive axis
+    is refused; its sign would mirror a kernel and reverse a gradient."""
+    dirs = {(a.direction or "").lower() for a in pyproj.CRS(crs).axis_info[:2]}
+    assert dirs != {"east", "north"}
+    with pytest.raises(ValueError, match="axis directions"):
+        geographic_jacobian(crs, 10.0, 20.0)

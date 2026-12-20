@@ -1888,9 +1888,10 @@ def geographic_jacobian(crs_like, lon, lat):
     factor. ``lon`` is not used; it is accepted so that the call matches
     :func:`grid_jacobian`.
 
-    Raises ``ValueError`` for ``|lat| > 89``, for a CRS that is not geographic, and
-    for a derived geographic CRS such as a rotated pole, whose axes are not true
-    east and north. A non-finite input gives NaN.
+    Raises ``ValueError`` for ``|lat| > 89``, for a CRS that is not geographic, for
+    a derived geographic CRS such as a rotated pole, whose axes are not true east
+    and north, and for a CRS whose longitude is positive west or whose latitude is
+    positive south. A non-finite input gives NaN.
     """
     crs = pyproj.CRS(crs_like)
     if crs.is_compound:
@@ -1902,6 +1903,11 @@ def geographic_jacobian(crs_like, lon, lat):
         raise ValueError(f"geographic_jacobian refuses the derived geographic CRS {crs.name!r}: "
                          "its longitude and latitude axes, such as those of a rotated pole, "
                          "are not true east and north")
+    dirs = {(ax.direction or "").lower() for ax in crs.axis_info[:2]}
+    if dirs != {"east", "north"}:
+        raise ValueError(f"geographic_jacobian does not support the axis directions "
+                         f"{[ax.direction for ax in crs.axis_info[:2]]} of {crs.name!r}: "
+                         "the map assumes longitude positive east and latitude positive north")
     per_unit = {ax.unit_conversion_factor for ax in crs.axis_info[:2]}
     if len(per_unit) != 1:
         raise ValueError(f"geographic_jacobian needs one angular unit on both axes, got "

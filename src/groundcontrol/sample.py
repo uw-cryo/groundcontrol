@@ -691,29 +691,31 @@ class _Grid:
             self.ds.close()
 
 
-def _gather(grid: _Grid, row, col, inb, k: int, block: int):
-    """Yield ``(idx, Z)``: for the points ``idx``, the ``(len(idx), 2k+1, 2k+1)``
-    stack of windows centered on their containing pixels, rows and columns in
-    stored order, NaN for nodata and for pixels beyond the raster's edge."""
-    n = 2 * k + 1
-    if n * n > _MAX_WINDOW_PX:
-        raise ValueError(f"a {n} x {n} pixel window per point is over the {_MAX_WINDOW_PX} "
-                         "pixel limit; the gradient length is too large for "
-                         "this raster's pixel size")
-    off = np.arange(-k, k + 1)
-    step = max(1, int(_WINDOW_BYTES // (8 * n * n)))
-    where = np.where(inb)[0]
-    if where.size == 0:
+def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int):
+    """Yield ``(idx, Z)``: for the points ``idx`` (a subset of the indices ``pts``),
+    the ``(len(idx), 2ky+1, 2kx+1)`` stack of windows centered on their containing
+    pixels, rows and columns in stored order, NaN for invalid pixels and for pixels
+    beyond the raster's edge."""
+    ny, nx = 2 * ky + 1, 2 * kx + 1
+    if ny * nx > _MAX_WINDOW_PX:
+        raise ValueError(f"a {ny} x {nx} pixel window per point is over the {_MAX_WINDOW_PX} "
+                         "pixel limit; the requested size is too large for this raster's "
+                         "pixel size")
+    offr = np.arange(-ky, ky + 1)
+    offc = np.arange(-kx, kx + 1)
+    step = max(1, int(_WINDOW_BYTES // (8 * ny * nx)))
+    if len(pts) == 0:
         return
-    for idx, rr0, rr1, cc0, cc1 in _point_windows(row, col, where, k, k, grid.H, grid.W, block):
-        R0, C0 = int(row[idx].min()) - k, int(col[idx].min()) - k       # unclipped origin
-        R1, C1 = int(row[idx].max()) + k + 1, int(col[idx].max()) + k + 1
+    for idx, rr0, rr1, cc0, cc1 in _point_windows(row, col, np.asarray(pts), ky, kx,
+                                                   grid.H, grid.W, block):
+        R0, C0 = int(row[idx].min()) - ky, int(col[idx].min()) - kx      # unclipped origin
+        R1, C1 = int(row[idx].max()) + ky + 1, int(col[idx].max()) + kx + 1
         P = np.full((R1 - R0, C1 - C0), np.nan)
         P[rr0 - R0:rr1 - R0, cc0 - C0:cc1 - C0] = grid.read(rr0, rr1, cc0, cc1)
         for j in range(0, len(idx), step):
             sub = idx[j:j + step]
-            ri = (row[sub] - R0)[:, None, None] + off[None, :, None]
-            ci = (col[sub] - C0)[:, None, None] + off[None, None, :]
+            ri = (row[sub] - R0)[:, None, None] + offr[None, :, None]
+            ci = (col[sub] - C0)[:, None, None] + offc[None, None, :]
             yield sub, P[ri, ci]
 
 
@@ -875,17 +877,36 @@ def _height_factor(crs) -> float:
     return height_unit_factor(crs)
 
 
-def _gradient_k(grid: _Grid, length, k) -> int:
+#: margin of the half-width rule. A window length that is nominally a half-integer
+#: number of pixels then rounds up everywhere in a grid whose scale factor is within
+#: 0.2 % of 1, as a rule in CRS units would.
+EPS_K = 2e-3
+
+
+def _ground_pixel(A, a, e):
+    """Ground size in meters of one pixel along grid x and along grid y, from the
+    map ``A`` (CRS units per ground meter): ``|a| |B[:, 0]|`` and ``|e| |B[:, 1]|``
+    with ``B`` the inverse of ``A``."""
+    Bi = np.linalg.inv(A)
+    return abs(a) * np.hypot(Bi[:, 0, 0], Bi[:, 1, 0]), abs(e) * np.hypot(Bi[:, 0, 1], Bi[:, 1, 1])
+
+
+def _half_width(length, g):
+    """``max(1, floor(length / (2 g) (1 + EPS_K) + 0.5))``: half away from zero."""
+    return np.maximum(1, np.floor(length / (2.0 * g) * (1.0 + EPS_K) + 0.5)).astype("int64")
+
+
+def _gradient_size(length, k):
     if (length is None) == (k is None):
-        raise ValueError("give exactly one of length (in raster CRS units) and k (pixels)")
+        raise ValueError("give exactly one of length and k")
     if k is not None:
-        if int(k) != k or k < 1:
-            raise ValueError(f"k must be a whole number of pixels, at least 1, got {k!r}")
-        return int(k)
-    if not (np.isfinite(length) and length > 0):
-        raise ValueError(f"length must be a positive number, got {length!r}")
-    pix = max(abs(grid.a), abs(grid.e))
-    return max(1, int(round(length / pix / 2.0)))
+        if (isinstance(k, (bool, np.bool_)) or not np.isscalar(k) or not np.isfinite(k)
+                or int(k) != k or k < 1):
+            raise ValueError(f"k must be one whole number of pixels, at least 1, got {k!r}")
+        return None, int(k)
+    if not np.isscalar(length) or not (np.isfinite(length) and length > 0):
+        raise ValueError(f"length must be one positive finite number, got {length!r}")
+    return float(length), None
 
 
 def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "true",
@@ -893,78 +914,148 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     """Terrain gradient, slope and aspect at each point, over a window of a stated size.
 
     For each point the gradient is that of the plane fitted, with Horn's
-    weights, to the ``(2k+1) x (2k+1)`` pixel window centered on the pixel that
-    CONTAINS the point (:func:`window_gradient`; the fitted plane has one
-    gradient, so the point's position inside its pixel does not enter). Give
-    the window as ``k`` pixels, or as ``length`` in raster CRS units, the
-    distance the window should span: ``k = max(1, round(length / pixel / 2))``
-    with the larger of the two pixel sides and Python's rounding. ``k = 1`` is
-    the classic 3 x 3 Horn slope. Native resolution only: nothing is resampled.
+    weights, to a ``(2 ky + 1) x (2 kx + 1)`` pixel window centered on the pixel
+    that CONTAINS the point (:func:`window_gradient`). The fitted plane has one
+    gradient, so the point's position inside its pixel does not enter. Native
+    resolution only: nothing is resampled.
 
-    Nodata, and pixels beyond the raster's edge, are left out of the fit, and
-    ``count`` says how many pixels were used; a caller that wants only full
-    windows keeps ``count == (2k+1)**2``. A point outside the raster gets NaN
-    and ``count`` 0.
+    Give the window as ``length`` or as ``k``, never both. ``k`` is one whole
+    number of pixels and sets ``kx = ky = k``. ``length`` is the distance the
+    window should span. With ``frame="true"`` it is in ground meters and each
+    axis gets its own half-width from the ground size of a pixel at the point,
+    ``gx`` and ``gy``:
+    ``kx = max(1, floor(length / (2 gx) * (1 + EPS_K) + 0.5))``, and the same
+    for ``ky``. With ``frame="grid"`` the length and the pixel sizes are in CRS
+    units. The rounding is half away from zero. ``EPS_K`` is 2e-3: a length
+    that is nominally a half-integer number of pixels then rounds up anywhere
+    in a grid whose scale factor is within 0.2 % of 1. The smallest window is
+    3 x 3.
 
-    ``frame="true"`` (the default) returns the gradient on the ground, per
-    meter east and north, and needs the raster's CRS. ``frame="grid"`` returns
-    only the grid components.
+    The gradient is NaN unless every pixel of the window is valid. Nodata and
+    pixels beyond the raster's edge are invalid. A point outside the raster
+    gets NaN, ``count`` 0, ``kx = ky = 0``, and NaN window extents.
+
+    ``frame="true"`` (the default) needs the raster's CRS. It returns the
+    gradient on the ground, per meter toward true east and true north.
+    ``frame="grid"`` returns the grid components only.
 
     Returns a dict of arrays, one value per point:
 
     - ``dzdx``, ``dzdy``: the gradient along the grid's +x and +y, in height
       units per CRS unit.
-    - ``slope_grid``, ``aspect_grid``: slope (deg) and aspect (deg clockwise
-      from GRID north) from that gradient, with the height unit and the CRS
-      linear unit both converted to meters. The aspect is the direction the
-      slope faces, downhill, as ``gdaldem aspect`` reports it; NaN on flat
-      ground. On a raster with no CRS the gradient is used as it is, so the
-      heights and the grid are taken to share a unit.
+    - ``slope_grid``, ``aspect_grid``: slope and aspect in degrees from that
+      gradient, with the height unit and the CRS linear unit both converted
+      to meters. The aspect is the downhill direction, clockwise from GRID
+      north, as ``gdaldem aspect`` reports it, and NaN on flat ground. On a
+      raster with no CRS the gradient is used as it is, so the heights and the
+      grid are taken to share a unit.
     - ``dzde``, ``dzdn``, ``slope_true``, ``aspect_true`` (``frame="true"``
       only): the gradient toward true east and north in meters per meter, and
-      the slope and aspect from it, the aspect from TRUE north. The map from
-      the grid is :func:`groundcontrol.crs.grid_jacobian` at each point. On a
-      grid with a scale factor or a meridian convergence these differ from the
-      grid values: the aspects by the convergence, the slopes by the scale
-      factor.
-    - ``count`` and ``k``.
+      the slope and aspect from it. The aspect is measured from TRUE north.
+      The map from the grid is :func:`groundcontrol.crs.grid_jacobian` at each
+      point. On a grid with a scale factor or a meridian convergence the true
+      and grid values differ: the aspects by the convergence, the slopes by
+      the scale factor.
+    - ``count``: the valid pixels in the window.
+    - ``kx``, ``ky``: the half-widths used.
+    - ``window_x``, ``window_y``: the ground extent in meters of the pixels
+      used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are present when the
+      raster has a CRS. With ``frame="grid"`` they are left out, and that is
+      logged, where the package has no local map for the CRS.
+
+    With ``length``, a ``UserWarning`` is raised once per call where a window
+    exceeds ``1.5 * (1 + EPS_K)`` times the request, compared in the units of
+    the request. The window then spans more ground than asked, and
+    ``window_x``, ``window_y`` say how much.
 
     ``x``, ``y`` are 1-D arrays in ``points_crs`` (required, checked against
     the raster's CRS as in :func:`sample_points`).
     """
     x, y = _xy_arrays(x, y)
+    length, k = _gradient_size(length, k)
     da = _open_for_points(r, points_crs, check_crs, declared_crs)
     grid = _Grid(da)
+    n = x.size
+    gxo = np.full(n, np.nan)
+    gyo = np.full(n, np.nan)
+    count = np.zeros(n, dtype="int64")
+    kx = np.zeros(n, dtype="int64")
+    ky = np.zeros(n, dtype="int64")
+    wx = np.full(n, np.nan)
+    wy = np.full(n, np.nan)
     try:
         kind = _check_frame(frame, grid.crs)
-        k = _gradient_k(grid, length, k)
         row, col, _, _, inb = grid.index(x, y)
-        gx = np.full(x.shape, np.nan)
-        gy = np.full(x.shape, np.nan)
-        count = np.zeros(x.shape, dtype="int64")
-        for idx, Z in _gather(grid, row, col, inb, k, block):
-            gx[idx], gy[idx], count[idx] = window_gradient(Z, grid.a, grid.e)
+        pin = np.where(inb)[0]
+        A = None
+        if pin.size and kind != "none":
+            try:
+                A = _point_jacobian(grid.crs, x[pin], y[pin])
+            except (NotImplementedError, ValueError) as err:
+                if frame == "true":
+                    raise
+                logger.info("sample_gradient(frame='grid'): window_x, window_y left out: %s",
+                            err)
+        if A is not None:
+            gpx, gpy = _ground_pixel(A, grid.a, grid.e)
+        if k is not None:
+            kx[pin] = k
+            ky[pin] = k
+        elif frame == "true":
+            kx[pin] = _half_width(length, gpx)
+            ky[pin] = _half_width(length, gpy)
+        else:
+            kx[pin] = _half_width(length, abs(grid.a))
+            ky[pin] = _half_width(length, abs(grid.e))
+        if A is not None:
+            wx[pin] = (2 * kx[pin] + 1) * gpx
+            wy[pin] = (2 * ky[pin] + 1) * gpy
+        if length is not None and pin.size:
+            limit = 1.5 * (1.0 + EPS_K) * length
+            if frame == "true":
+                ext = np.maximum(wx[pin], wy[pin])
+            else:
+                ext = np.maximum((2 * kx[pin] + 1) * abs(grid.a), (2 * ky[pin] + 1) * abs(grid.e))
+            over = ext > limit
+            if over.any():
+                unit = "m" if frame == "true" else "CRS units"
+                warnings.warn(
+                    f"sample_gradient: at {int(over.sum())} of {pin.size} points the window "
+                    f"spans up to {ext.max():.6g} {unit}, more than 1.5 times the requested "
+                    f"length {length:g} {unit}; the gradient is over the window_x, window_y "
+                    "returned", UserWarning, stacklevel=2)
+        for kxv, kyv in sorted(set(zip(kx[pin].tolist(), ky[pin].tolist()))):
+            sel = pin[(kx[pin] == kxv) & (ky[pin] == kyv)]
+            for idx, Z in _gather(grid, row, col, sel, kxv, kyv, block):
+                g_x, g_y, c = window_gradient(Z, grid.a, grid.e)
+                full = c == Z.shape[1] * Z.shape[2]
+                gxo[idx] = np.where(full, g_x, np.nan)
+                gyo[idx] = np.where(full, g_y, np.nan)
+                count[idx] = c
     finally:
         grid.close()
-    out = {"dzdx": gx, "dzdy": gy}
+    out = {"dzdx": gxo, "dzdy": gyo}
     hf = 1.0 if kind == "none" else _height_factor(
         declared_crs if declared_crs is not None else grid.crs)
     if kind != "geographic":
         m_per_unit = (1.0 if kind == "none"
                       else float(horizontal_2d(grid.crs).axis_info[0].unit_conversion_factor))
-        out["slope_grid"], out["aspect_grid"] = _slope_aspect(gx * hf / m_per_unit,
-                                                              gy * hf / m_per_unit)
+        out["slope_grid"], out["aspect_grid"] = _slope_aspect(gxo * hf / m_per_unit,
+                                                              gyo * hf / m_per_unit)
     if frame == "true":
-        ge = np.full(x.shape, np.nan)
-        gn = np.full(x.shape, np.nan)
-        if inb.any():
-            A = _point_jacobian(grid.crs, x[inb], y[inb])
+        ge = np.full(n, np.nan)
+        gn = np.full(n, np.nan)
+        if pin.size:
             # a gradient maps with the transpose of the vector map (as
             # crs.grid_to_enu_gradient does): dz/d(east, north) = A^T (dz/dx, dz/dy)
-            ge[inb] = (A[:, 0, 0] * gx[inb] + A[:, 1, 0] * gy[inb]) * hf
-            gn[inb] = (A[:, 0, 1] * gx[inb] + A[:, 1, 1] * gy[inb]) * hf
+            ge[pin] = (A[:, 0, 0] * gxo[pin] + A[:, 1, 0] * gyo[pin]) * hf
+            gn[pin] = (A[:, 0, 1] * gxo[pin] + A[:, 1, 1] * gyo[pin]) * hf
         out["dzde"], out["dzdn"] = ge, gn
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count
-    out["k"] = k
+    out["kx"] = kx
+    out["ky"] = ky
+    if kind != "none" and (A is not None or not pin.size):
+        out["window_x"] = wx
+        out["window_y"] = wy
     return out

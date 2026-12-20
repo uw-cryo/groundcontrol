@@ -5,6 +5,8 @@ All offline, synthetic GeoTIFFs in tmp_path. Planes carry a large constant
 pixels are missing fails on it by tens of degrees.
 """
 
+import warnings
+
 import geopandas as gpd
 import numpy as np
 import pyproj
@@ -218,21 +220,25 @@ def test_sample_gradient_on_a_plane_north_up_south_up_and_in_memory(tmp_path):
                         frame="grid")
     inside = (x >= X0) & (x < X0 + 80) & (y > Y0) & (y <= Y0 + 80)
     assert inside.sum() > 150 and (~inside).sum() > 5
+    full = a["count"] == 81
+    edge = inside & ~full
+    assert full.sum() > 120 and edge.sum() > 5
     for g in (a, b, c):
-        np.testing.assert_allclose(g["dzdx"][inside], GX, rtol=0, atol=1e-10)
-        np.testing.assert_allclose(g["dzdy"][inside], GY, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(g["dzdx"][full], GX, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(g["dzdy"][full], GY, rtol=0, atol=1e-10)
         assert np.isnan(g["dzdx"][~inside]).all() and (g["count"][~inside] == 0).all()
-        np.testing.assert_allclose(g["slope_grid"][inside],
+        assert (g["kx"][~inside] == 0).all() and np.isnan(g["window_x"][~inside]).all()
+        np.testing.assert_allclose(g["slope_grid"][full],
                                    np.degrees(np.arctan(np.hypot(GX, GY))), atol=1e-9)
         # the plane rises to the east and falls to the north: it faces west of north
-        np.testing.assert_allclose(g["aspect_grid"][inside],
+        np.testing.assert_allclose(g["aspect_grid"][full],
                                    np.degrees(np.arctan2(-GX, -GY)) % 360, atol=1e-9)
-        assert "dzde" not in g and "slope_true" not in g and g["k"] == 4
+        assert "dzde" not in g and "slope_true" not in g
+        assert (g["kx"][inside] == 4).all() and (g["ky"][inside] == 4).all()
+        # a window that crosses the raster's edge is not full: NaN
+        assert np.isnan(g["dzdx"][edge]).all() and (g["count"][edge] < 81).all()
     np.testing.assert_array_equal(a["dzdx"], c["dzdx"])
     np.testing.assert_array_equal(a["count"], c["count"])
-    # a window that crosses the raster's edge is fitted from what is inside
-    edge = inside & (a["count"] < 81)
-    assert edge.sum() > 5
 
 
 def test_aspect_is_the_downhill_direction(tmp_path):
@@ -252,13 +258,16 @@ def test_sample_gradient_length_sets_k_and_tiling_changes_nothing(tmp_path):
     x, y = _rand_points(300, 0, 80, seed=4)
     a = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, frame="grid")
     b = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, frame="grid", block=16)
-    assert a["k"] == 5
-    for key in ("dzdx", "dzdy", "count"):
+    assert (a["kx"] == 5).all() and (a["ky"] == 5).all()
+    for key in ("dzdx", "dzdy", "count", "kx", "ky", "window_x", "window_y"):
         np.testing.assert_array_equal(a[key], b[key])
+    full = a["count"] == 121
     near = (a["count"] < 121) & (a["count"] > 0)
-    assert near.sum() > 20
-    np.testing.assert_allclose(a["dzdx"][near], GX, rtol=0, atol=1e-10)
-    for bad in ({}, {"length": 10.0, "k": 2}, {"k": 0}, {"length": -1.0}):
+    assert near.sum() > 20 and full.sum() > 100
+    np.testing.assert_allclose(a["dzdx"][full], GX, rtol=0, atol=1e-10)
+    assert np.isnan(a["dzdx"][near]).all()
+    for bad in ({}, {"length": 10.0, "k": 2}, {"k": 0}, {"length": -1.0}, {"k": 2.5},
+                {"k": (2, 3)}, {"length": [10.0, 20.0]}, {"length": np.nan}, {"k": True}):
         with pytest.raises(ValueError):
             sample_gradient(tif, x, y, points_crs=UTM, frame="grid", **bad)
 
@@ -361,7 +370,7 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     v = sample_points(tif, x, y, points_crs=UTM, method="nearest")["value"]
     np.testing.assert_array_equal(v, r["value"])                       # NaN for NaN too
     g = sample_gradient(tif, x, y, points_crs=UTM, length=40.0, frame="grid")
-    assert g["k"] == k
+    assert set(g["kx"][g["count"] > 0].tolist()) == {k} == set(g["ky"][g["count"] > 0].tolist())
     full = g["count"] == (2 * k + 1) ** 2
     has = np.isfinite(r["slope"])
     np.testing.assert_array_equal(g["count"][has], r["count"][has])
@@ -370,11 +379,10 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     d = np.abs((g["aspect_grid"][full] - r["aspect"][full] + 180) % 360 - 180)
     assert d.max() < 1e-12
     # windows with nodata: the reference used the two separated sums there and is
-    # tens of degrees off on this 1500 m surface; the plane fit is not
+    # tens of degrees off on this 1500 m surface; this package returns NaN there
     part = has & ~full
     assert part.sum() >= 7
-    assert np.abs(g["slope_grid"][part] - r["slope"][part]).min() > 15
-    assert g["slope_grid"][part].max() < 30
+    assert np.isnan(g["slope_grid"][part]).all()
 
 
 # ---------------------------------------------------------------------------
@@ -433,3 +441,109 @@ def test_south_up_and_west_left_give_the_north_up_gradient(tmp_path, name, crs, 
         for key in ("dzde", "dzdn", "slope_true", "aspect_true", "slope_grid", "aspect_grid"):
             np.testing.assert_allclose(g[key], out[0][key], rtol=1e-12, atol=1e-12)
     np.testing.assert_allclose(out[0]["dzde"], B_E, rtol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# the window: per-axis half-widths in ground meters (spec of sample_gradient)
+# ---------------------------------------------------------------------------
+
+def _oracle_ground_pixel(crs, x, y, a, e):
+    """Ground length in meters of one pixel step along grid x and along grid y,
+    as the geodesic between the two ends of the step centered on the point."""
+    crs = pyproj.CRS.from_user_input(crs)
+    to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs.to_2d(), always_xy=True)
+    geod = crs.get_geod()
+    out = []
+    for dx, dy in ((a / 2, 0.0), (0.0, e / 2)):
+        lo1, la1 = to_geo.transform(x - dx, y - dy)
+        lo2, la2 = to_geo.transform(x + dx, y + dy)
+        out.append(geod.inv(lo1, la1, lo2, la2)[2])
+    return out
+
+
+@pytest.mark.parametrize("name,crs,lon,lat", METER_GRIDS)
+@pytest.mark.parametrize("px", [0.5, 1.0, 3.0, 10.0, 30.0, 90.0])
+def test_window_half_widths_follow_the_rule(tmp_path, name, crs, lon, lat, px):
+    """Test 15, the window part: kx, ky, window_x, window_y equal the rule
+    computed here from geodesic pixel lengths, for lengths 10, 20, 40, 100 m."""
+    n = int(2 * np.ceil(100 / px / 2) + 9)
+    tif, xm, ym, _ = enu_plane(tmp_path / "p.tif", crs, lon, lat, px, px, n, n, B_E, C_N)
+    x, y = _center_points(xm, ym, px)
+    gx, gy = _oracle_ground_pixel(crs, x, y, px, -px)
+    for length in (10.0, 20.0, 40.0, 100.0):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            g = sample_gradient(tif, x, y, points_crs=crs, length=length)
+        kx = np.maximum(1, np.floor(length / (2 * gx) * 1.002 + 0.5))
+        ky = np.maximum(1, np.floor(length / (2 * gy) * 1.002 + 0.5))
+        np.testing.assert_array_equal(g["kx"], kx)
+        np.testing.assert_array_equal(g["ky"], ky)
+        np.testing.assert_allclose(g["window_x"], (2 * kx + 1) * gx, rtol=1e-8)
+        np.testing.assert_allclose(g["window_y"], (2 * ky + 1) * gy, rtol=1e-8)
+        assert (g["count"] == (2 * kx + 1) * (2 * ky + 1)).all()
+
+
+@pytest.mark.parametrize("ratio,k", [(0.5, 1), (1.5, 2), (2.5, 3), (20.5, 21)])
+def test_half_integer_lengths_round_away_from_zero(tmp_path, ratio, k):
+    """Test 17. In frame="grid" a length of exactly 2 * ratio pixels rounds half
+    away from zero: L = 41 on 1 m pixels gives a 43 x 43 window."""
+    tif = _plane_tif(tmp_path, n=60)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        g = sample_gradient(tif, [X0 + 30.2], [Y0 + 29.7], points_crs=UTM, length=2 * ratio,
+                            frame="grid")
+    assert g["kx"][0] == k and g["ky"][0] == k
+    assert g["count"][0] == (2 * k + 1) ** 2
+    np.testing.assert_allclose(g["window_x"], 2 * k + 1, rtol=1e-3)
+
+
+def test_short_length_warns_and_40_m_on_1_m_does_not(tmp_path):
+    """Test 17. A length under one pixel gives the 3 x 3 window and a warning;
+    40 m on 1 m pixels gives 41 m and no warning."""
+    tif = _plane_tif(tmp_path, n=60)
+    with pytest.warns(UserWarning, match="more than 1.5 times the requested length"):
+        g = sample_gradient(tif, [X0 + 30.2], [Y0 + 29.7], points_crs=UTM, length=0.4)
+    assert g["kx"][0] == g["ky"][0] == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        g = sample_gradient(tif, [X0 + 30.2], [Y0 + 29.7], points_crs=UTM, length=40.0)
+    assert g["kx"][0] == g["ky"][0] == 20
+    np.testing.assert_allclose(g["window_x"], 41.0, rtol=2e-3)
+
+
+@pytest.mark.parametrize("px,length,k", [(2.0, 10.0, 3), (4.0, 20.0, 3), (8.0, 40.0, 3),
+                                         (10.0, 30.0, 2), (30.0, 90.0, 2), (1.0, 41.0, 21)])
+def test_nominal_half_integers_give_one_window_across_a_utm_zone(tmp_path, px, length, k):
+    """The ground pixel of a UTM grid is the nominal size times 0.9990 to 1.0004.
+    A length on a nominal half-integer gets the same half-width near the
+    central meridian and 300 km from it."""
+    for i, lon in enumerate((-117.0, -116.9, -114.5, -113.6)):
+        tif, xm, ym, _ = enu_plane(tmp_path / f"p{i}.tif", "EPSG:32611", lon, 36.1, px, px,
+                                   2 * k + 9, 2 * k + 9, B_E, C_N)
+        g = sample_gradient(tif, [xm], [ym], points_crs="EPSG:32611", length=length)
+        assert g["kx"][0] == k and g["ky"][0] == k, lon
+
+
+def test_no_warning_on_the_knife_edge_of_15_m(tmp_path):
+    """10 m on 3 m pixels spans 15 m, exactly 1.5 times the request on the nominal
+    grid. With the EPS_K margin no easting of the zone warns."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        for i, lon in enumerate((-117.0, -116.0, -114.5, -113.6)):
+            tif, xm, ym, _ = enu_plane(tmp_path / f"p{i}.tif", "EPSG:32611", lon, 36.1, 3.0, 3.0,
+                                       11, 11, B_E, C_N)
+            g = sample_gradient(tif, [xm], [ym], points_crs="EPSG:32611", length=10.0)
+            assert g["kx"][0] == 2
+
+
+def test_full_window_rule(tmp_path):
+    """Test 19. One nodata pixel in the window gives NaN and a count one less
+    than the window. A point within k pixels of the edge gives NaN."""
+    holes = (np.array([40]), np.array([43]))
+    tif = _plane_tif(tmp_path, n=80, holes=holes)
+    x = X0 + np.array([40.5, 40.5, 2.5, 77.5, 40.5])
+    y = Y0 + 80 - np.array([40.5, 50.5, 40.5, 40.5, 1.5])     # rows 40, 50, 40, 40, 1
+    g = sample_gradient(tif, x, y, points_crs=UTM, k=4, frame="grid")
+    assert g["count"].tolist() == [80, 81, 63, 63, 54]
+    assert np.isnan(g["dzdx"][[0, 2, 3, 4]]).all() and np.isnan(g["dzdy"][[0, 2, 3, 4]]).all()
+    np.testing.assert_allclose(g["dzdx"][1], GX, atol=1e-10)

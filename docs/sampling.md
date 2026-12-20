@@ -16,7 +16,9 @@ Four functions read a raster:
   size around each point.
 
 The coordinate reference system is abbreviated CRS below. NMAD is the normalized median
-absolute deviation, 1.4826 times the median absolute deviation.
+absolute deviation, 1.4826 times the median absolute deviation. The script
+`tests/make_sampling_docs_tables.py` prints every table of numbers on this page from the
+synthetic rasters it builds.
 
 ## What is common to all functions
 

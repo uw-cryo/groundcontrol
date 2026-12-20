@@ -2534,8 +2534,9 @@ def stats_table(entries, flagged=frozenset()):
     ASPRS Ed.2 parametric set, all in meters (the unit is printed once,
     at the left of the header). Both sets use ALL finite values (owner
     2026-12-03: no gated parametric statistics); ``flag`` counts the
-    values beyond 3*NMAD of the median, which are NOT removed. Two decimals: the transform budget is cm-scale, mm digits
-    were noise. Render these with a MONOSPACE font."""
+    values beyond 3*NMAD of the median, which are NOT removed. The last
+    line defines ``rRMSE`` and ``flag``. Two decimals: the transform budget
+    is cm-scale, mm digits were noise. Render these with a MONOSPACE font."""
     from .accuracy import error_report
 
     def f(v, sign=False):
@@ -2571,18 +2572,33 @@ def stats_table(entries, flagged=frozenset()):
     # room for the dagger on a full-width base label
     w = min(22, max((len(s) for _, s, _, _ in resolved), default=8))
     # the unit once, at the left of the header (owner 2026-12-03: not in
-    # every column); 6-wide cells hold +/-99.99 (median 7: it can carry a *)
-    out = defs + [(f"{'(m)':{w}s}{'n':>5} {'med':>7} {'NMAD':>6} {'rRMSE':>6} "
-                   f"{'mean':>6} {'σ':>6} {'RMSE':>6} "
-                   f"{'LE90':>6} {'flag':>4}", _MUT, False)]
+    # every column). Each column is as wide as its widest formatted cell,
+    # never narrower than the minimum that holds +/-99.99 (median 7: it can
+    # carry a *), so a residual of 100 m or more widens its column in the
+    # header and every row instead of pushing one row out of line.
+    head = ["n", "med", "NMAD", "rRMSE", "mean", "σ", "RMSE", "LE90", "flag"]
+    floor = [5, 7, 6, 6, 6, 6, 6, 6, 4]
+    body = []
     for label, short, values, color in resolved:
         er = error_report(values)
-        med_cell = f(er['median'], True) + ("*" if label in flagged else "")
-        out.append((
-            f"{short[:w]:{w}s}{er['n']:>5d} {med_cell:>7} "
-            f"{f(er['nmad']):>6} {f(er['rmse_robust']):>6} {f(er['mean'], True):>6} "
-            f"{f(er['std']):>6} {f(er['rmse']):>6} {f(er['le90']):>6} "
-            f"{(er['n_flagged'] or ''):>4}", color, False))
+        body.append((short, color, [
+            str(er["n"]),
+            f(er["median"], True) + ("*" if label in flagged else ""),
+            f(er["nmad"]), f(er["rmse_robust"]), f(er["mean"], True),
+            f(er["std"]), f(er["rmse"]), f(er["le90"]),
+            str(er["n_flagged"] or "")]))
+    widths = [max([lo, len(h)] + [len(cells[i].strip()) for _s, _c, cells in body])
+              for i, (h, lo) in enumerate(zip(head, floor))]
+
+    def line(first, cells):
+        return f"{first[:w]:{w}s}" + " ".join(
+            f"{c.strip():>{n}}" for c, n in zip(cells, widths))
+
+    out = defs + [(line("(m)", head), _MUT, False)]
+    out += [(line(short, cells), color, False) for short, color, cells in body]
+    # the two package-specific columns, defined where the table is read
+    out.append(("rRMSE = sqrt(med² + NMAD²); flag = n beyond 3·NMAD of med, kept",
+                _MUT, False))
     return out
 
 

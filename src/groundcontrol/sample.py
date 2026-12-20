@@ -61,7 +61,7 @@ from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 
-from groundcontrol.accuracy import med_nmad
+from groundcontrol.accuracy import NMAD_CONSTANT, med_nmad
 from groundcontrol.crs import (compare_frames, geographic_jacobian, grid_jacobian, grid_signature,
                                horizontal_2d, vertical_kind)
 
@@ -785,6 +785,114 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         if col not in out.columns:
             raise ValueError(f"diff=True needs point-height column {col!r} in gdf")
         out[f"{name} minus {col}"] = out[name] - out[col]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# kernel statistics: weighted, over the valid pixels of each kernel
+# ---------------------------------------------------------------------------
+
+#: the statistics a kernel can return. "pNN" is reserved: a percentile would follow
+#: the rule of the median with q W in place of W / 2.
+KERNEL_STATS = ("mean", "median", "stdev", "nmad", "min", "max")
+
+#: tie tolerance of the weighted median, relative to the total weight
+_MEDIAN_TIE = 1e-9
+
+
+def _check_stats(stats) -> tuple:
+    if isinstance(stats, str) or not hasattr(stats, "__iter__"):
+        raise ValueError(f"stats must be a sequence of names from {KERNEL_STATS}, got {stats!r}")
+    stats = tuple(stats)
+    if not stats:
+        raise ValueError(f"stats is empty; give one or more of {KERNEL_STATS}")
+    bad = [n for n in stats if n not in KERNEL_STATS]
+    if bad:
+        raise ValueError(f"unknown statistic(s) {bad}; the valid names are {KERNEL_STATS}")
+    return stats
+
+
+def _weighted_median(z, w):
+    """Row-wise weighted median of ``z`` (m, n) with weights ``w`` (m, n), where a
+    weight of 0 leaves a value out. Sort by ``z`` and form the cumulative weights
+    ``c`` with total ``W``. ``lo`` is the first ``z`` with ``c >= W/2 - t`` and ``hi``
+    the first with ``c > W/2 + t``, ``t = 1e-9 W``; the median is ``(lo + hi) / 2``.
+    NaN for a row with no weight."""
+    zz = np.where(w > 0, z, np.inf)
+    order = np.argsort(zz, axis=1, kind="stable")
+    zs = np.take_along_axis(zz, order, axis=1)
+    c = np.cumsum(np.take_along_axis(w, order, axis=1), axis=1)
+    W = c[:, -1]
+    t = _MEDIAN_TIE * W
+    rows = np.arange(z.shape[0])
+    lo = zs[rows, np.argmax(c >= (W / 2 - t)[:, None], axis=1)]
+    hi = zs[rows, np.argmax(c > (W / 2 + t)[:, None], axis=1)]
+    with np.errstate(invalid="ignore"):
+        out = (lo + hi) / 2
+    return np.where(W > 0, out, np.nan)
+
+
+def _kernel_stats(Z, w, stats, min_valid_fraction, dx=None, dy=None):
+    """Statistics of each kernel from its pixels.
+
+    ``Z`` (m, n): pixel values, NaN where invalid. ``w`` (m, n): weights after the
+    floor, 0 for a pixel outside the kernel. ``dx``, ``dy`` (m, n): pixel center
+    minus the point, for the offsets. Returns a dict with ``count``,
+    ``valid_fraction``, ``off_x``, ``off_y`` (NaN without ``dx``) and one array per
+    statistic.
+
+    A pixel counts when its weight is positive. The kernel is full when no
+    counted pixel is invalid, and its ``valid_fraction`` is then exactly 1.0.
+    Otherwise ``valid_fraction`` is the weight of the valid counted pixels over
+    the weight of all counted pixels, capped below 1, and 0.0 with no valid
+    pixel. Statistics are NaN unless ``count >= 1`` and ``valid_fraction >=
+    min_valid_fraction``. With ``W`` the weight of the valid pixels: ``mean`` is
+    ``sum(w z) / W``; ``stdev`` is ``sqrt(sum(w (z - mean)^2) / W)``, the population
+    form; ``min`` and ``max`` are unweighted; ``median`` follows
+    :func:`_weighted_median`; ``nmad`` is 1.4826 times the weighted median of
+    ``|z - median|``. ``stdev`` and ``nmad`` are 0.0 for one pixel."""
+    Z = np.asarray(Z, dtype="float64")
+    w = np.asarray(w, dtype="float64")
+    counted = w > 0
+    valid = counted & np.isfinite(Z)
+    wv = np.where(valid, w, 0.0)
+    count = valid.sum(axis=1).astype("int64")
+    full = ~(counted & ~valid).any(axis=1)
+    W = wv.sum(axis=1)
+    W_all = np.where(counted, w, 0.0).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        frac = np.minimum(W / W_all, np.nextafter(1.0, 0.0))
+        vf = np.where(count == 0, 0.0, np.where(full, 1.0, frac))
+        out = {"count": count, "valid_fraction": vf}
+        if dx is not None:
+            out["off_x"] = np.where(count > 0, (wv * dx).sum(axis=1) / W, np.nan)
+            out["off_y"] = np.where(count > 0, (wv * dy).sum(axis=1) / W, np.nan)
+        else:
+            out["off_x"] = out["off_y"] = np.full(Z.shape[0], np.nan)
+        keep = (count >= 1) & (vf >= min_valid_fraction)
+        # the mean is formed about the kernel's least value, so a constant kernel
+        # returns that value exactly and a spread of exactly 0
+        zmin = np.where(valid, Z, np.inf).min(axis=1)
+        ref = np.where(count > 0, zmin, 0.0)[:, None]
+        dev = (wv * np.where(valid, Z - ref, 0.0)).sum(axis=1) / W
+        mean = ref[:, 0] + dev
+        res = {}
+        if "mean" in stats or "stdev" in stats:
+            res["mean"] = mean
+        if "stdev" in stats:
+            d = np.where(valid, Z - ref - dev[:, None], 0.0)
+            res["stdev"] = np.sqrt((wv * d ** 2).sum(axis=1) / W)
+        if "min" in stats:
+            res["min"] = zmin
+        if "max" in stats:
+            res["max"] = np.where(valid, Z, -np.inf).max(axis=1)
+        if "median" in stats or "nmad" in stats:
+            med = _weighted_median(Z, wv)
+            res["median"] = med
+            if "nmad" in stats:
+                res["nmad"] = NMAD_CONSTANT * _weighted_median(np.abs(Z - med[:, None]), wv)
+    for name in stats:
+        out[name] = np.where(keep, res[name], np.nan)
     return out
 
 

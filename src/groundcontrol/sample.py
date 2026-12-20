@@ -47,6 +47,7 @@ nothing here reads them.
 from __future__ import annotations
 
 import logging
+import os
 import warnings
 from pathlib import Path
 
@@ -55,7 +56,10 @@ import pyproj
 import rasterio
 import rioxarray  # noqa: F401  (registers the .rio accessor on xarray objects)
 import xarray as xr
+from rasterio.enums import MaskFlags
+from rasterio.vrt import WarpedVRT
 from rasterio.windows import Window
+from rasterio.windows import transform as window_transform
 
 from groundcontrol.accuracy import med_nmad
 from groundcontrol.crs import (compare_frames, geographic_jacobian, grid_jacobian, grid_signature,
@@ -73,26 +77,204 @@ _BOUNDARY_TOL = 1e-9
 METHOD_HALO = {"nearest": 0, "linear": 2}
 
 
-def _open_dataarray(r):
-    """Normalize input: a path becomes a rioxarray DataArray named after the file."""
-    if isinstance(r, (str, Path)):
-        da = rioxarray.open_rasterio(r)
-        da.name = Path(r).stem
-        return da
-    if isinstance(r, xr.DataArray):
-        return r
-    raise TypeError(f"r must be a rioxarray DataArray or a raster path, got {type(r)!r}")
+#: GDAL configuration of the sampler's own opens of a path. Sidecar (PAM) files are
+#: read whatever the caller's setting, and a pixel-is-point GeoTIFF keeps GDAL's
+#: half-pixel origin correction. Nothing else is set.
+_PATH_ENV = {"GDAL_PAM_ENABLED": "YES", "GTIFF_POINT_GEO_IGNORE": False}
+
+#: what a caller can do when a DataArray cannot be read without changing its values
+_REMEDIES = "pass the file path, or call .compute() first"
 
 
-def _squeeze_band(da: xr.DataArray) -> xr.DataArray:
-    if "band" in da.dims:
-        if da.sizes["band"] != 1:
-            raise ValueError(
-                f"sample_raster expects a single-band raster; got {da.sizes['band']} bands "
-                "(select one, e.g. r.isel(band=0))"
-            )
-        da = da.isel(band=0, drop=True)
-    return da
+def _in_memory(da: xr.DataArray) -> bool:
+    """Whether the values of ``da`` are held in memory, by xarray's private
+    ``Variable._in_memory`` flag. An array without the flag is treated as lazy."""
+    return bool(getattr(da.variable, "_in_memory", False))
+
+
+def _is_remote(path: str) -> bool:
+    return path.startswith("/vsi") or "://" in path
+
+
+def _refuse_scale(scales, offsets, what: str) -> None:
+    """Stored values with a scale or an offset are not heights; the sampler does
+    not rescale."""
+    if any(float(v) != 1.0 for v in scales) or any(float(v) != 0.0 for v in offsets):
+        raise ValueError(f"{what} has scale {list(scales)} and offset {list(offsets)}: its stored "
+                         "values are not heights, and the sampler does not rescale. Write the "
+                         "heights to a raster without a scale and an offset.")
+
+
+class _Grid:
+    """One reader for every sampler: a path, an open rasterio dataset or an
+    xarray DataArray.
+
+    Pixel (row, col) covers x in ``c + col * a`` and y in ``f + row * e`` (``e <
+    0`` north-up), the geotransform's own index rule. :meth:`read` returns float64
+    with every invalid pixel as NaN: the nodata value, non-finite values, pixels
+    under the file's per-dataset mask band, and a DataArray's own nodata.
+
+    - A path is opened here, inside :data:`_PATH_ENV`, and closed by :meth:`close`.
+    - An open dataset is used as the caller opened it and is never closed here.
+    - A DataArray whose values are in memory is read by window slices, with its
+      own coordinates, CRS and nodata. No whole-array copy is made.
+    - A lazy DataArray is read from its source file only when it is an untouched
+      view of that whole file: one band, the file's pixel centers to 1e-6 of a
+      pixel, the file's CRS. Anything else raises ``ValueError``.
+    """
+
+    def __init__(self, r):
+        self._ds = None
+        self._own = False
+        self._env = None
+        self._arr = None
+        self._xc = self._yc = None
+        self.extra_nodata = []
+        self.mask_band = False
+        try:
+            if isinstance(r, (str, Path)):
+                self.name = Path(r).stem
+                self._set_dataset(self._open_path(str(r)))
+            elif isinstance(r, WarpedVRT):
+                raise ValueError("a WarpedVRT resamples the source; sample the source raster "
+                                 "itself, warped beforehand with an exact transform if needed")
+            elif isinstance(r, rasterio.io.DatasetReaderBase):
+                self.name = Path(str(r.name)).stem
+                self._set_dataset(r)
+            elif isinstance(r, xr.DataArray):
+                self._set_dataarray(r)
+            else:
+                raise TypeError(f"r must be a raster path, an open rasterio dataset or an xarray "
+                                f"DataArray, got {type(r)!r}")
+        except BaseException:
+            self.close()
+            raise
+
+    def _open_path(self, path: str):
+        if not _is_remote(path) and os.path.exists(path + ".aux.xml"):
+            logger.info("sidecar %s present; its georeferencing and nodata are read",
+                        os.path.basename(path + ".aux.xml"))
+        self._env = rasterio.Env(**_PATH_ENV)
+        self._env.__enter__()
+        ds = rasterio.open(path)
+        self._own = True
+        return ds
+
+    def _set_dataset(self, ds):
+        if ds.closed:
+            raise ValueError(f"the rasterio dataset {ds.name!r} is closed")
+        if "overview_level" in (getattr(ds, "options", None) or {}):
+            raise ValueError(f"{ds.name!r} is open at an overview level; the sampler reads "
+                             "native resolution only: open it without overview_level")
+        self._ds = ds
+        if ds.count != 1:
+            raise ValueError(f"the sampler expects a single-band raster; got {ds.count} bands in "
+                             f"{ds.name!r}")
+        T = ds.transform
+        if T.b or T.d:
+            raise NotImplementedError("rotated/sheared rasters are not supported")
+        _refuse_scale(ds.scales, ds.offsets, f"band 1 of {ds.name!r}")
+        self.a, self.c, self.e, self.f = float(T.a), float(T.c), float(T.e), float(T.f)
+        self.H, self.W = ds.height, ds.width
+        self.crs = ds.crs if ds.crs else None
+        self.nodata = ds.nodata
+        self.mask_band = MaskFlags.per_dataset in ds.mask_flag_enums[0]
+
+    def _set_dataarray(self, da: xr.DataArray):
+        src = da.encoding.get("source")
+        self.name = da.name or (Path(src).stem if src else "sampled")
+        if "band" in da.dims:
+            if da.sizes["band"] != 1:
+                raise ValueError(f"the sampler expects a single-band raster; got "
+                                 f"{da.sizes['band']} bands (select one, e.g. r.isel(band=0))")
+            da = da.isel(band=0, drop=True)
+        if _in_memory(da):
+            _refuse_scale([da.attrs.get("scale_factor", 1.0), da.encoding.get("scale_factor", 1.0)],
+                          [da.attrs.get("add_offset", 0.0), da.encoding.get("add_offset", 0.0)],
+                          f"the DataArray {self.name!r}")
+            da = da.transpose("y", "x")             # rows and columns, as a geotransform reads
+            self.a, self.c, self.e, self.f = _array_geotransform(da)
+            self.H, self.W = da.sizes["y"], da.sizes["x"]
+            self.crs = da.rio.crs if da.rio.crs else None
+            self.nodata = da.rio.nodata
+            self._arr = da.values                   # a view for a numpy-backed array
+            self._xc = da.x.values.astype("float64")
+            self._yc = da.y.values.astype("float64")
+            return
+        if not src:
+            raise ValueError(f"the DataArray {self.name!r} is lazy and has no source file, so it "
+                             f"cannot be read within bounded memory: {_REMEDIES}")
+        ds = self._open_path(src)
+        self._ds = ds
+        if ds.count != 1:
+            raise ValueError(f"the DataArray {self.name!r} is a lazy view of {src!r}, which has "
+                             f"{ds.count} bands; the file would not give the array's values: "
+                             f"{_REMEDIES}")
+        self._set_dataset(ds)
+        if da.dims != ("y", "x") and set(da.dims) == {"y", "x"}:
+            da = da.transpose("y", "x")
+        xc = self.c + (np.arange(self.W) + 0.5) * self.a
+        yc = self.f + (np.arange(self.H) + 0.5) * self.e
+        failed = None
+        if da.sizes.get("x") != self.W or da.sizes.get("y") != self.H:
+            failed = f"its shape {dict(da.sizes)} is not the file's ({self.H}, {self.W})"
+        elif (np.abs(da.x.values.astype("float64") - xc).max() > 1e-6 * abs(self.a)
+              or np.abs(da.y.values.astype("float64") - yc).max() > 1e-6 * abs(self.e)):
+            failed = "its coordinates are not the file's pixel centers"
+        elif (da.rio.crs or None) != self.crs:
+            failed = f"its CRS {da.rio.crs} is not the file's {self.crs}"
+        if failed:
+            raise ValueError(f"the DataArray {self.name!r} is a lazy view of {src!r}, but "
+                             f"{failed}; the file would not give the array's values: {_REMEDIES}")
+        for v in (da.rio.nodata, da.rio.encoded_nodata):
+            if v is not None and not np.isnan(v) and v != self.nodata:
+                self.extra_nodata.append(float(v))
+
+    def require_steps(self):
+        if self.a is None or self.e is None:
+            raise ValueError("this needs the pixel size, and an in-memory raster with a single "
+                             "row or column does not carry one")
+
+    def read(self, r0, r1, c0, c1):
+        """Float64 window ``[r0:r1, c0:c1]`` (in bounds) with invalid pixels as NaN."""
+        if self._ds is None:
+            return _mask_nodata(self._arr[r0:r1, c0:c1].astype("float64"), self.nodata)
+        win = Window(c0, r0, c1 - c0, r1 - r0)
+        arr = _mask_nodata(self._ds.read(1, window=win).astype("float64"), self.nodata)
+        for v in self.extra_nodata:
+            arr[arr == v] = np.nan
+        if self.mask_band:
+            arr[self._ds.read_masks(1, window=win) == 0] = np.nan
+        return arr
+
+    def centers(self, r0, r1, c0, c1):
+        """Pixel-center coordinates of the window: the array's own for an in-memory
+        array, from the geotransform otherwise."""
+        if self._ds is None:
+            return self._xc[c0:c1], self._yc[r0:r1]
+        wt = window_transform(Window(c0, r0, c1 - c0, r1 - r0), self._ds.transform)
+        return (wt.c + (np.arange(c1 - c0) + 0.5) * wt.a,
+                wt.f + (np.arange(r1 - r0) + 0.5) * wt.e)
+
+    def index(self, x, y):
+        """Containing-pixel ``(row, col)``, the point's position inside that pixel
+        from its low-index corner (``du``, ``dv`` in ``[0, 1)`` pixels along +col
+        and +row), and the mask of finite points inside the raster."""
+        col, okx = _floor_index(x, self.a, self.c, self.W)
+        row, oky = _floor_index(y, self.e, self.f, self.H)
+        inb = okx & oky
+        with np.errstate(invalid="ignore"):
+            du = (x - self.c) / self.a - col if self.a is not None else np.zeros(x.shape)
+            dv = (y - self.f) / self.e - row if self.e is not None else np.zeros(y.shape)
+        return row, col, du, dv, inb
+
+    def close(self):
+        if self._own and self._ds is not None:
+            self._ds.close()
+        self._ds = None if self._own else self._ds
+        if self._env is not None:
+            self._env.__exit__(None, None, None)
+            self._env = None
 
 
 # the frame-identity helpers live in crs (one definition for every consumer);
@@ -144,16 +326,23 @@ def _check_vertical(points_crs, raster_crs, height_kind, allow_vertical_mismatch
                     "heights are assumed to share one", pk, rk)
 
 
-def _check_crs(points_crs, da: xr.DataArray, check_crs: bool,
-               declared_crs=None, height_kind=None, allow_vertical_mismatch=False) -> None:
+def _check_crs(points_crs, raster_crs, check_crs: bool,
+               declared_crs=None, height_kind=None, allow_vertical_mismatch=False):
     """Fail loud on point/raster frame disagreement (never silently
     mis-sample). ``declared_crs``: the frame the caller DECLARED the
     raster to actually be in (--target-crs / --vdatum semantics — the
     header's datum is overridden, the grid is not): points matching the
     declaration are accepted when the declaration addresses the same
     grid as the header (same projection, datum-blind); a different grid
-    still refuses. Then the vertical: see :func:`_check_vertical`."""
-    raster_crs = da.rio.crs
+    still refuses. Then the vertical: see :func:`_check_vertical`.
+
+    When the raster reports no CRS, ``declared_crs`` IS the raster's CRS for every
+    check and for the local map, and that is logged. Returns the raster CRS in
+    force: the header's, or the declaration standing in for a missing one."""
+    if raster_crs is None and declared_crs is not None:
+        logger.warning("the raster reports no CRS; the declared CRS %r is taken as its CRS",
+                       pyproj.CRS.from_user_input(declared_crs).name)
+        raster_crs = pyproj.CRS.from_user_input(declared_crs)
     if not check_crs:
         msg = (
             "sample_raster(check_crs=False): skipping CRS agreement check "
@@ -162,7 +351,7 @@ def _check_crs(points_crs, da: xr.DataArray, check_crs: bool,
         )
         warnings.warn(msg, stacklevel=3)
         logger.warning(msg)
-        return
+        return raster_crs
     if points_crs is None or raster_crs is None:
         raise ValueError(
             f"cannot verify CRS agreement: points CRS is {points_crs!r}, raster CRS is "
@@ -182,7 +371,7 @@ def _check_crs(points_crs, da: xr.DataArray, check_crs: bool,
                 pyproj.CRS.from_user_input(declared_crs).name,
                 pyproj.CRS.from_user_input(raster_crs).name)
             _check_vertical(points_crs, declared_crs, height_kind, allow_vertical_mismatch)
-            return
+            return raster_crs
         raise ValueError(
             "points and raster are in different CRSs — refusing to silently mis-sample. "
             f"points: {pyproj.CRS.from_user_input(points_crs).name!r}; "
@@ -203,6 +392,7 @@ def _check_crs(points_crs, da: xr.DataArray, check_crs: bool,
             "header's grid and the points' horizontal frame")
     _check_vertical(points_crs, declared_crs if declared_crs is not None else raster_crs,
                     height_kind, allow_vertical_mismatch)
+    return raster_crs
 
 
 def _ascending(arr: np.ndarray, xc: np.ndarray, yc: np.ndarray):
@@ -294,67 +484,6 @@ def _point_windows(rows, cols, idx, halo_r, halo_c, H, W, block):
     yield from _point_windows(rows, cols, idx[~lo], halo_r, halo_c, H, W, block)
 
 
-def _sample_windowed(src_fn: str, xs_pt, ys_pt, method: str, block: int, radius=None):
-    """Block-wise windowed sampling from the raster's source file (memory-safe).
-
-    Returns a values array (interpolation mode), or ``(median, nmad, n, mean)``
-    arrays when ``radius`` is given (neighborhood mode).
-    """
-    n_pt = len(xs_pt)
-    vals = np.full(n_pt, np.nan, dtype="float64")
-    r_med = np.full(n_pt, np.nan, dtype="float64")
-    r_nmad = np.full(n_pt, np.nan, dtype="float64")
-    r_cnt = np.zeros(n_pt, dtype="int64")
-    r_mean = np.full(n_pt, np.nan, dtype="float64")
-    with rasterio.open(src_fn) as ds:
-        T = ds.transform
-        if T.b or T.d:
-            raise NotImplementedError("rotated/sheared rasters are not supported")
-        nodata = ds.nodata
-        H, W = ds.height, ds.width
-        if radius is not None:
-            # every cell center within radius of a point inside its containing
-            # pixel is <= radius + one pixel away from that pixel's center
-            halo_c = int(np.ceil(radius / abs(T.a))) + 1
-            halo_r = int(np.ceil(radius / abs(T.e))) + 1
-        else:
-            halo_c = halo_r = METHOD_HALO[method]
-        finite = np.isfinite(xs_pt) & np.isfinite(ys_pt)
-        rows = np.full(n_pt, -1, dtype="int64")
-        cols = np.full(n_pt, -1, dtype="int64")
-        # containing-pixel indices; T.e < 0 (north-up) and T.e > 0 (south-up) both work
-        cols[finite] = np.floor((xs_pt[finite] - T.c) / T.a).astype("int64")
-        rows[finite] = np.floor((ys_pt[finite] - T.f) / T.e).astype("int64")
-        inb = finite & (rows >= 0) & (rows < H) & (cols >= 0) & (cols < W)
-        if not inb.any():
-            return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
-        for idx, rr0, rr1, cc0, cc1 in _point_windows(
-                rows, cols, np.where(inb)[0], halo_r, halo_c, H, W, block):
-                win = Window(cc0, rr0, cc1 - cc0, rr1 - rr0)
-                arr = ds.read(1, window=win).astype("float64")
-                arr = _mask_nodata(arr, nodata)
-                if radius is None and method == "nearest":
-                    # the containing pixel by the file's own index rule, read from the
-                    # window as stored: no nearest-center search, so a point on a pixel
-                    # edge gets one pixel whatever else the window holds
-                    vals[idx] = arr[rows[idx] - rr0, cols[idx] - cc0]
-                    continue
-                wt = ds.window_transform(win)
-                ny, nx = arr.shape
-                xc = wt.c + (np.arange(nx) + 0.5) * wt.a
-                yc = wt.f + (np.arange(ny) + 0.5) * wt.e
-                arr, xc, yc = _ascending(arr, xc, yc)
-                if radius is not None:
-                    r_med[idx], r_nmad[idx], r_cnt[idx], r_mean[idx] = _radius_stats(
-                        arr, xc, yc, xs_pt[idx], ys_pt[idx], radius)
-                    continue
-                da = xr.DataArray(arr, coords={"y": yc, "x": xc}, dims=("y", "x"))
-                xq = xr.DataArray(xs_pt[idx], dims="z")
-                yq = xr.DataArray(ys_pt[idx], dims="z")
-                vals[idx] = da.interp(x=xq, y=yq, method=method).values
-    return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
-
-
 def _array_geotransform(da: xr.DataArray):
     """``(a, x0, e, y0)`` of an in-memory ``(y, x)`` array: x step per column and x of
     the first column's outer edge, the same for rows. ``None`` for an axis with a
@@ -398,40 +527,6 @@ def _floor_index(q, step, edge0, n):
     return idx, finite & (idx >= 0) & (idx < n)
 
 
-def _nearest_in_memory(da: xr.DataArray, xs_pt, ys_pt):
-    """'nearest' for an array with no source file: the same containing-pixel rule as
-    the windowed path, so the two agree on pixel edges and outside the raster."""
-    a, x0, e, y0 = _array_geotransform(da)
-    col, okx = _floor_index(xs_pt, a, x0, da.sizes["x"])
-    row, oky = _floor_index(ys_pt, e, y0, da.sizes["y"])
-    ok = okx & oky
-    out = np.full(len(col), np.nan, dtype="float64")
-    out[ok] = da.values[row[ok], col[ok]]
-    return out
-
-
-def _sample_in_memory(da: xr.DataArray, xs_pt, ys_pt, method: str, radius=None):
-    """Fallback for computed arrays with no source file (loads via xarray directly)."""
-    da = da.transpose("y", "x")             # .values is indexed [row, col] below
-    nodata = da.rio.nodata
-    if nodata is not None and not np.isnan(nodata):
-        da = da.where(da != nodata)
-    da = da.where(np.isfinite(da))
-    if radius is None and method == "nearest":
-        return _nearest_in_memory(da, xs_pt, ys_pt)
-    # B4: normalize to ascending coords before sel/interp
-    if da.sizes["y"] > 1 and da.y.values[0] > da.y.values[-1]:
-        da = da.isel(y=slice(None, None, -1))
-    if da.sizes["x"] > 1 and da.x.values[0] > da.x.values[-1]:
-        da = da.isel(x=slice(None, None, -1))
-    if radius is not None:
-        return _radius_stats(da.values.astype("float64"), da.x.values, da.y.values,
-                             xs_pt, ys_pt, radius)
-    xq = xr.DataArray(np.asarray(xs_pt, dtype="float64"), dims="z")
-    yq = xr.DataArray(np.asarray(ys_pt, dtype="float64"), dims="z")
-    return da.interp(x=xq, y=yq, method=method).values.astype("float64")
-
-
 def _check_mode(method, radius) -> None:
     if radius is not None:
         if not (np.isfinite(radius) and radius > 0):
@@ -448,15 +543,6 @@ def _check_mode(method, radius) -> None:
         )
 
 
-def _sample_core(da, xs_pt, ys_pt, method, block, radius):
-    """The point modes on a checked raster: a values array, or the
-    ``(median, nmad, n, mean)`` tuple in radius mode."""
-    src_fn = da.encoding.get("source")
-    if src_fn:
-        return _sample_windowed(src_fn, xs_pt, ys_pt, method, block, radius=radius)
-    return _sample_in_memory(da, xs_pt, ys_pt, method, radius=radius)
-
-
 def _xy_arrays(x, y):
     x = np.atleast_1d(np.asarray(x, dtype="float64"))
     y = np.atleast_1d(np.asarray(y, dtype="float64"))
@@ -466,18 +552,66 @@ def _xy_arrays(x, y):
     return x, y
 
 
-def _open_for_points(r, points_crs, check_crs, declared_crs, height_kind=None,
-                     allow_vertical_mismatch=False):
-    """Open ``r`` and check the frame of array coordinates against it."""
-    if points_crs is None:
+def _open_checked(r, points_crs, check_crs, declared_crs, height_kind=None,
+                  allow_vertical_mismatch=False, require_points_crs=True) -> _Grid:
+    """Open ``r`` and check the points' frame against it; the grid carries the
+    raster CRS in force (see :func:`_check_crs`)."""
+    if require_points_crs and points_crs is None:
         raise ValueError("points_crs is required: the frame of x, y is never assumed "
                          "to be the raster's")
-    da = _squeeze_band(_open_dataarray(r))
     if height_kind is not None and height_kind not in ("ellipsoidal", "gravity"):
         raise ValueError(f"height_kind must be 'ellipsoidal' or 'gravity', got {height_kind!r}")
-    _check_crs(pyproj.CRS.from_user_input(points_crs), da, check_crs, declared_crs=declared_crs,
-               height_kind=height_kind, allow_vertical_mismatch=allow_vertical_mismatch)
-    return da
+    grid = _Grid(r)
+    try:
+        pc = None if points_crs is None else pyproj.CRS.from_user_input(points_crs)
+        grid.crs = _check_crs(pc, grid.crs, check_crs, declared_crs=declared_crs,
+                              height_kind=height_kind,
+                              allow_vertical_mismatch=allow_vertical_mismatch)
+    except BaseException:
+        grid.close()
+        raise
+    return grid
+
+
+def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int, radius=None):
+    """The point modes on a checked grid: a values array, or the ``(median, nmad, n,
+    mean)`` tuple in radius mode."""
+    n_pt = len(xs_pt)
+    vals = np.full(n_pt, np.nan, dtype="float64")
+    r_med = np.full(n_pt, np.nan, dtype="float64")
+    r_nmad = np.full(n_pt, np.nan, dtype="float64")
+    r_cnt = np.zeros(n_pt, dtype="int64")
+    r_mean = np.full(n_pt, np.nan, dtype="float64")
+    if radius is not None:
+        grid.require_steps()
+        # every cell center within radius of a point inside its containing
+        # pixel is <= radius + one pixel away from that pixel's center
+        halo_c = int(np.ceil(radius / abs(grid.a))) + 1
+        halo_r = int(np.ceil(radius / abs(grid.e))) + 1
+    else:
+        halo_c = halo_r = METHOD_HALO[method]
+    rows, cols, _, _, inb = grid.index(xs_pt, ys_pt)
+    if inb.any():
+        for idx, rr0, rr1, cc0, cc1 in _point_windows(
+                rows, cols, np.where(inb)[0], halo_r, halo_c, grid.H, grid.W, block):
+            arr = grid.read(rr0, rr1, cc0, cc1)
+            if radius is None and method == "nearest":
+                # the containing pixel by the raster's own index rule, read from the
+                # window as stored: no nearest-center search, so a point on a pixel
+                # edge gets one pixel whatever else the window holds
+                vals[idx] = arr[rows[idx] - rr0, cols[idx] - cc0]
+                continue
+            xc, yc = grid.centers(rr0, rr1, cc0, cc1)
+            arr, xc, yc = _ascending(arr, xc, yc)
+            if radius is not None:
+                r_med[idx], r_nmad[idx], r_cnt[idx], r_mean[idx] = _radius_stats(
+                    arr, xc, yc, xs_pt[idx], ys_pt[idx], radius)
+                continue
+            da = xr.DataArray(arr, coords={"y": yc, "x": xc}, dims=("y", "x"))
+            xq = xr.DataArray(xs_pt[idx], dims="z")
+            yq = xr.DataArray(ys_pt[idx], dims="z")
+            vals[idx] = da.interp(x=xq, y=yq, method=method).values
+    return vals if radius is None else (r_med, r_nmad, r_cnt, r_mean)
 
 
 def sample_points(r, x, y, *, points_crs, method: str = "linear", radius=None,
@@ -494,12 +628,39 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear", radius=None,
     Returns a dict of arrays, one value per point: ``{"value"}`` for
     ``'nearest'`` and ``'linear'``; in radius mode ``"value"`` is the
     neighborhood median, with ``"nmad"``, ``"n"`` and ``"mean"`` beside it.
+
+    ``r`` is one of these, single band, for every sampler in this module:
+
+    - A path. It is opened and closed inside the call, with GDAL's sidecar
+      (PAM) files read and the pixel-is-point origin correction kept, whatever
+      the caller's GDAL configuration. A local ``.aux.xml`` beside it is logged,
+      because GDAL lets it override the file's CRS, geotransform and nodata.
+    - An open rasterio dataset. It is used as the caller opened it and is left
+      open, so one handle serves many calls. Its CRS and origin are then the
+      caller's responsibility. A dataset opened at an overview level and a
+      ``WarpedVRT`` are refused.
+    - An xarray DataArray. An array whose values are in memory is sampled from
+      those values, with its own coordinates, CRS and nodata, and is never
+      copied whole. A lazy array is read from its source file only when it is an
+      untouched view of that whole file: one band, the file's pixel centers and
+      the file's CRS. Any other lazy array raises ``ValueError``; pass the path,
+      or call ``.compute()`` first.
+
+    A band with a scale other than 1 or an offset other than 0 raises
+    ``ValueError``: its stored values are not heights, and nothing here
+    rescales. Missing data is the union of the nodata value, non-finite
+    values, the file's per-dataset mask band and a DataArray's own nodata.
+    When the raster reports no CRS, ``declared_crs`` is taken as its CRS, and
+    that is logged.
     """
     _check_mode(method, radius)
     x, y = _xy_arrays(x, y)
-    da = _open_for_points(r, points_crs, check_crs, declared_crs, height_kind,
-                          allow_vertical_mismatch)
-    res = _sample_core(da, x, y, method, block, radius)
+    grid = _open_checked(r, points_crs, check_crs, declared_crs, height_kind,
+                         allow_vertical_mismatch)
+    try:
+        res = _points_core(grid, x, y, method, block, radius)
+    finally:
+        grid.close()
     if radius is None:
         return {"value": res}
     med, nmad, cnt, mean = res
@@ -517,12 +678,10 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
     gdf : geopandas.GeoDataFrame
         Point geometries **in the raster's CRS** (asserted; see ``check_crs``).
         Never mutated — the sampled values come back on a copy.
-    r : xarray.DataArray or str/Path
-        Single-band raster opened with rioxarray, or a path to one. When the
-        DataArray carries a source file (``r.encoding['source']``), sampling
-        is block-wise via windowed rasterio reads (memory-safe for huge
-        rasters) — note the *file contents* are sampled, not any in-memory
-        modifications; computed arrays without a source use xarray directly.
+    r : str/Path, rasterio dataset or xarray.DataArray
+        Single-band raster; see :func:`sample_points` for what each kind means.
+        A DataArray is sampled from its own values when they are in memory, and
+        from its source file only when it is an untouched lazy view of it.
     col : str
         Column holding point heights, used only when ``diff=True``.
     method : {'nearest', 'linear'}
@@ -594,18 +753,16 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         ``<name>_n`` and ``<name>_mean`` alongside.
     """
     _check_mode(method, radius)
-    da = _squeeze_band(_open_dataarray(r))
-    if height_kind is not None and height_kind not in ("ellipsoidal", "gravity"):
-        raise ValueError(f"height_kind must be 'ellipsoidal' or 'gravity', got {height_kind!r}")
-    _check_crs(gdf.crs, da, check_crs, declared_crs=declared_crs, height_kind=height_kind,
-               allow_vertical_mismatch=allow_vertical_mismatch)
-    src_fn = da.encoding.get("source")
-    name = da.name or (Path(src_fn).stem if src_fn else "sampled")
-
-    out = gdf.copy()
-    xs_pt = out.geometry.x.to_numpy(dtype="float64")
-    ys_pt = out.geometry.y.to_numpy(dtype="float64")
-    res = _sample_core(da, xs_pt, ys_pt, method, block, radius)
+    grid = _open_checked(r, gdf.crs, check_crs, declared_crs, height_kind,
+                         allow_vertical_mismatch, require_points_crs=False)
+    try:
+        name = grid.name
+        out = gdf.copy()
+        xs_pt = out.geometry.x.to_numpy(dtype="float64")
+        ys_pt = out.geometry.y.to_numpy(dtype="float64")
+        res = _points_core(grid, xs_pt, ys_pt, method, block, radius)
+    finally:
+        grid.close()
     if radius is None:
         vals = res
         out[name] = vals
@@ -634,61 +791,6 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
 _WINDOW_BYTES = 24e6
 #: largest per-point window (pixels) a gradient may ask for
 _MAX_WINDOW_PX = 1_000_000
-
-
-class _Grid:
-    """Geotransform and reader of a checked raster, a file or an in-memory array.
-    Pixel (row, col) covers x in ``c + col * a``, y in ``f + row * e`` (``e < 0``
-    north-up), the geotransform's own index rule; ``read`` returns float64 with
-    nodata and non-finite values as NaN."""
-
-    def __init__(self, da: xr.DataArray):
-        self.crs = da.rio.crs
-        src = da.encoding.get("source")
-        self.ds = None
-        if src:
-            self.ds = rasterio.open(src)
-            T = self.ds.transform
-            if T.b or T.d:
-                self.ds.close()
-                raise NotImplementedError("rotated/sheared rasters are not supported")
-            self.a, self.c, self.e, self.f = float(T.a), float(T.c), float(T.e), float(T.f)
-            self.H, self.W = self.ds.height, self.ds.width
-            self.nodata = self.ds.nodata
-        else:
-            da = da.transpose("y", "x")
-            self.a, self.c, self.e, self.f = _array_geotransform(da)
-            if self.a is None or self.e is None:
-                raise ValueError("a gradient needs the pixel size, and an in-memory "
-                                 "raster with a single row or column does not carry one")
-            self.H, self.W = da.sizes["y"], da.sizes["x"]
-            self.arr = _mask_nodata(da.values.astype("float64"), da.rio.nodata)
-
-    def read(self, r0, r1, c0, c1):
-        if self.ds is None:
-            return self.arr[r0:r1, c0:c1]
-        arr = self.ds.read(1, window=Window(c0, r0, c1 - c0, r1 - r0)).astype("float64")
-        return _mask_nodata(arr, self.nodata)
-
-    def index(self, x, y):
-        """Containing-pixel (row, col), the sub-pixel offset of each point from that
-        pixel's center in pixels (``[-0.5, 0.5)`` along +col and +row), and the mask
-        of finite points inside the raster."""
-        fin = np.isfinite(x) & np.isfinite(y)
-        u = np.full(x.shape, np.nan)
-        v = np.full(x.shape, np.nan)
-        u[fin] = (x[fin] - self.c) / self.a
-        v[fin] = (y[fin] - self.f) / self.e
-        col = np.full(x.shape, -1, dtype="int64")
-        row = np.full(x.shape, -1, dtype="int64")
-        col[fin] = np.floor(u[fin]).astype("int64")
-        row[fin] = np.floor(v[fin]).astype("int64")
-        inb = fin & (row >= 0) & (row < self.H) & (col >= 0) & (col < self.W)
-        return row, col, u - col - 0.5, v - row - 0.5, inb
-
-    def close(self):
-        if self.ds is not None:
-            self.ds.close()
 
 
 def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int):
@@ -988,8 +1090,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     """
     x, y = _xy_arrays(x, y)
     length, k = _gradient_size(length, k)
-    da = _open_for_points(r, points_crs, check_crs, declared_crs)
-    grid = _Grid(da)
+    grid = _open_checked(r, points_crs, check_crs, declared_crs)
     n = x.size
     gxo = np.full(n, np.nan)
     gyo = np.full(n, np.nan)
@@ -1000,6 +1101,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     wy = np.full(n, np.nan)
     try:
         kind = _check_frame(frame, grid.crs)
+        grid.require_steps()
         row, col, _, _, inb = grid.index(x, y)
         pin = np.where(inb)[0]
         A = None

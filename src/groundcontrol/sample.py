@@ -295,7 +295,12 @@ class _Grid:
         self.H, self.W = ds.height, ds.width
         self.crs = ds.crs if ds.crs else None
         self.nodata = ds.nodata
-        self.mask_band = MaskFlags.per_dataset in ds.mask_flag_enums[0]
+        flags = ds.mask_flag_enums[0]
+        # A float nodata value is matched by GDAL's own mask as well as by equality: GDAL
+        # matches within a tolerance, which catches a float32 file tagged with the short
+        # decimal form -3.40282e+38 whose voids hold -FLT_MAX. Integer nodata is exact.
+        self.mask_band = MaskFlags.per_dataset in flags or (
+            MaskFlags.nodata in flags and np.dtype(ds.dtypes[0]).kind == "f")
 
     def _set_dataarray(self, da: xr.DataArray):
         src = da.encoding.get("source")
@@ -1282,6 +1287,18 @@ def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
     return w
 
 
+def _constant_windows(Z, valid=None):
+    """For each window of ``Z`` (m, rows, cols): True where it has a valid pixel and
+    every valid pixel holds the same value. ``valid`` is ``np.isfinite(Z)`` where the
+    caller already has it. ``Z`` is float64, as every reader here returns it, so 64-bit
+    integers beyond 2**53 that float64 cannot tell apart compare as equal."""
+    if valid is None:
+        valid = np.isfinite(Z)
+    ax = (1, 2)
+    return (valid.any(axis=ax)
+            & (np.where(valid, Z, -np.inf).max(axis=ax) == np.where(valid, Z, np.inf).min(axis=ax)))
+
+
 def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     """Gradient of the weighted least-squares plane through each window.
 
@@ -1305,9 +1322,16 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     result stays exact on a plane whatever is missing. A window whose valid
     pixels with a nonzero weight do not determine a plane (fewer than three of
     them, or all in one line; the default Horn weights give the center pixel
-    weight 0) returns NaN. This function fits partial windows;
+    weight 0) returns NaN. A window whose valid pixels all hold one value returns
+    exactly 0 for both, whatever the height dtype. This function fits partial windows;
     :func:`sample_gradient` applies its ``min_valid_fraction`` rule on top of it.
     """
+    return _window_gradient(Z, pixel_x, pixel_y, weights)[:3]
+
+
+def _window_gradient(Z, pixel_x, pixel_y, weights=None):
+    """:func:`window_gradient`, and as a fourth value which windows are constant
+    (:func:`_constant_windows`), so that the stack is scanned for that once."""
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
     if single:
@@ -1349,10 +1373,18 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
         sol = np.linalg.solve(S, np.stack([bz[full], bc[full], br[full]], axis=-1)[..., None])[..., 0]
         gc[full] = sol[:, 1] / pixel_x
         gr[full] = sol[:, 2] / pixel_y
+    # A window whose valid pixels all hold one value is flat: its gradient is exactly
+    # 0. The sums above give that only when they are exact (Float32 or integer
+    # heights); with Float64 heights they leave about 1e-15, which a caller reads as
+    # a slope with an aspect. Set only where a gradient was determined.
+    const = _constant_windows(Z, valid)
+    flat = const & np.isfinite(gc) & np.isfinite(gr)
+    gc[flat] = 0.0
+    gr[flat] = 0.0
     count = valid.sum(axis=ax).astype("int64")
     if single:
-        return gc[0], gr[0], count[0]
-    return gc, gr, count
+        return gc[0], gr[0], count[0], const[0]
+    return gc, gr, count, const
 
 
 def _slope_aspect(g_east, g_north):
@@ -1601,6 +1633,13 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
       the scale factor.
     - ``count``, ``valid_fraction``: the valid pixels in the window, and their
       share of its ``(2 ky + 1) (2 kx + 1)`` pixels.
+    - ``constant``: True where the window has a valid pixel and every valid pixel
+      holds the same value, whatever ``min_valid_fraction`` is. Such a window has
+      gradient and slope exactly 0 and aspect NaN wherever a gradient is
+      returned. In a lidar DEM it usually marks a hydro-flattened surface, an
+      assigned level and not a measured one. A slope of exactly 0 is not the
+      same test: on integer heights a window that is not constant can also sum
+      to exactly 0.
     - ``kx``, ``ky``: the half-widths used.
     - ``window_x``, ``window_y``: the ground extent in meters of the pixels
       used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are always returned,
@@ -1624,6 +1663,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     grid = _open_checked(r, points_crs, check_crs, declared_crs)
     n = x.size
     vfo = np.zeros(n)
+    const = np.zeros(n, dtype=bool)
     gxo = np.full(n, np.nan)
     gyo = np.full(n, np.nan)
     count = np.zeros(n, dtype="int64")
@@ -1673,7 +1713,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         for kxv, kyv in sorted(set(zip(kx[pin].tolist(), ky[pin].tolist()))):
             sel = pin[(kx[pin] == kxv) & (ky[pin] == kyv)]
             for idx, Z in _gather(grid, row, col, sel, kxv, kyv, block):
-                g_x, g_y, c = window_gradient(Z, grid.a, grid.e)
+                g_x, g_y, c, flat = _window_gradient(Z, grid.a, grid.e)
                 npx = Z.shape[1] * Z.shape[2]
                 # the fraction itself against the threshold, as sample_kernel does; c / npx
                 # is exactly 1.0 only for a full window, so the default keeps exactly those
@@ -1682,6 +1722,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
                 gyo[idx] = np.where(keep, g_y, np.nan)
                 count[idx] = c
                 vfo[idx] = c / npx
+                const[idx] = flat
     finally:
         grid.close()
     out = {"dzdx": gxo, "dzdy": gyo}
@@ -1704,6 +1745,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count
     out["valid_fraction"] = vfo
+    out["constant"] = const
     out["kx"] = kx
     out["ky"] = ky
     out["window_x"] = wx

@@ -70,7 +70,11 @@ synthetic rasters it builds.
   for the sidecar, which can add one request per file unless the caller sets
   `GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR`.
 - **Missing data.** A pixel is missing when it is the nodata value, is not finite, is masked
-  by the file's per-dataset mask band, or is a DataArray's own nodata. A pixel beyond the
+  by the file's per-dataset mask band, or is a DataArray's own nodata. For a file with
+  floating-point heights, a pixel that GDAL's mask calls nodata is missing too. GDAL matches
+  the nodata value within a tolerance. That catches a Float32 file tagged `-3.40282e+38`
+  whose voids hold the exact Float32 minimum. A DataArray loaded into memory without
+  `masked=True` has no GDAL mask, so it is tested by equality only. A pixel beyond the
   raster's edge is missing too. All-negative heights are ordinary values.
 - **Frames.** The points must be in the raster's CRS. A GeoDataFrame's CRS or the
   `points_crs` argument is checked against it and never assumed. A declared vertical conflict
@@ -267,6 +271,14 @@ These changes apply to every mode.
   3 x 3 slope that `gdaldem` computes.
 - **Full windows by default.** The gradient is NaN unless every pixel of the window is
   valid. `count` and `valid_fraction` report the valid pixels and their share of the window.
+- **Constant windows.** A window whose valid pixels all hold one value has gradient and
+  slope exactly 0 and aspect NaN, for any height data type. `constant` is True for such a
+  window, also where the gradient itself is NaN. Heights are compared as the float64 values
+  the sampler reads, so 64-bit integers beyond 2^53 that differ by less than float64 can
+  hold compare as equal. In a lidar DEM a constant window usually
+  marks a hydro-flattened surface, which holds an assigned level and not a measured one. A
+  caller that excludes those points should test `constant`. A slope of exactly 0 is a weaker
+  test, because a window of integer heights that is not constant can also sum to exactly 0.
 - **Partial windows on request.** `min_valid_fraction` below 1 accepts a window with that
   share of valid pixels. The plane is then fitted on the pixels present. Its three parameters
   are solved together, so the result stays exact on a plane. On real terrain the result is
@@ -356,6 +368,23 @@ grouping makes more and smaller reads than one large read would.
 - **An array in memory.** Give a DataArray pixel-center coordinates and a CRS:
   `xr.DataArray(z, dims=("y", "x"), coords={"y": yc, "x": xc}).rio.write_crs(crs)`. A
   `rasterio.io.MemoryFile` dataset is an open dataset and works as one.
+- **Several quantities at the same points.** Each call given a path opens the file and reads
+  its pixels again, and on a compressed raster the read is most of a small call. Open the
+  raster once and give the open dataset to every call. GDAL then keeps the decoded blocks
+  between calls:
+
+  ```python
+  with rasterio.Env(GDAL_PAM_ENABLED="YES", GTIFF_POINT_GEO_IGNORE=False):
+      with rasterio.open(path) as ds:
+          z = sample_points(ds, x, y, points_crs=crs, method="nearest")
+          g = sample_gradient(ds, x, y, points_crs=crs, length=40.0)
+          k = sample_kernel(ds, x, y, points_crs=crs, shape="rectangle",
+                            length=40.0, width=11.0, azimuth=az)
+  ```
+
+  The `Env` options are the ones a path is opened with. For 1,647 points along one track of
+  a 12,000 x 12,000 LZW Float32 raster, the three calls took 0.14, 0.33 and 0.47 ms per point
+  from a path, and 0.005, 0.08 and 0.35 ms per point from an open dataset.
 - **A window counted in pixels.** `sample_gradient(k=K)` is already in pixels. A kernel of
   `(2K + 1) x (2K + 1)` pixels is `sample_kernel(shape="rectangle", frame="grid", azimuth=0,
   length=(2K + 1) * |e|, width=(2K + 1) * |a|)` at the containing pixel's center. A pixel-count

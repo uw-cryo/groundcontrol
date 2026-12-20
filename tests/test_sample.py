@@ -498,6 +498,31 @@ def test_radius_mutually_exclusive_with_method(north_up_tif):
         sample_raster(_points([(2.5, 5.5)]), north_up_tif, method="nearest", radius=1.0)
 
 
+def test_radius_errors_name_what_sample_raster_can_do(tmp_path):
+    """sample_raster has no frame argument, so a radius-mode refusal never names
+    one. A raster with no CRS names a CRS or declared_crs, and declared_crs then
+    works. A raster on a non-Greenwich prime meridian names the point modes, and
+    they work."""
+    arr = _plane(*np.meshgrid(X0 + np.arange(NX) + 0.5, Y0 + NY - np.arange(NY) - 0.5))
+    T = Affine(1.0, 0, X0, 0, -1.0, Y0 + NY)
+    nocrs = _write_tif(tmp_path / "nocrs.tif", arr, T, crs=None)
+    pts = _points([(5.5, 3.5)])
+    with pytest.warns(UserWarning, match="check_crs=False"):
+        with pytest.raises(ValueError, match="radius= .* needs the raster's CRS.*give the raster "
+                                             "a CRS, or pass declared_crs") as err:
+            sample_raster(pts, nocrs, radius=1.5, check_crs=False)
+    assert "frame" not in str(err.value)
+    out = sample_raster(pts, nocrs, radius=1.5, declared_crs=CRS)
+    assert np.isfinite(out["nocrs"]).all()
+    paris = _write_tif(tmp_path / "paris.tif", arr, T, crs="EPSG:27572")
+    ppts = _points([(5.5, 3.5)], crs="EPSG:27572")
+    with pytest.raises(NotImplementedError, match="Greenwich.*method='linear' or 'nearest' and "
+                                                  "no radius") as err:
+        sample_raster(ppts, paris, radius=1.5)
+    assert "frame" not in str(err.value)
+    assert np.isfinite(sample_raster(ppts, paris)["paris"]).all()
+
+
 # ---------------------------------------------------------------------------
 # vertical datum: a DECLARED conflict refuses, an undeclared side is trusted
 # ---------------------------------------------------------------------------

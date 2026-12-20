@@ -866,7 +866,7 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
             n_pt = len(xs_pt)
             k = _kernel_core(grid, xs_pt, ys_pt, "ellipse", np.full(n_pt, 2.0 * radius),
                              np.full(n_pt, 2.0 * radius), np.zeros(n_pt), _RADIUS_STATS, 0.0,
-                             "true", block)
+                             "true", block, radius=True)
     finally:
         grid.close()
     if radius is None:
@@ -1335,11 +1335,17 @@ def _crs_kind(crs) -> str:
     raise ValueError(f"the raster's CRS {h.name!r} is neither projected nor geographic")
 
 
-def _check_frame(frame, crs) -> str:
-    """Validate ``frame`` against the raster's CRS; return the CRS kind."""
+def _check_frame(frame, crs, radius: bool = False) -> str:
+    """Validate ``frame`` against the raster's CRS; return the CRS kind. ``radius``:
+    the caller is the radius mode of :func:`sample_raster`, which has no ``frame``
+    argument, so its message names what that caller can do."""
     if frame not in _FRAMES:
         raise ValueError(f"frame must be one of {_FRAMES}, got {frame!r}")
     kind = _crs_kind(crs)
+    if frame == "true" and kind == "none" and radius:
+        raise ValueError("radius= is a length in meters on the ground and needs the raster's "
+                         "CRS, and this raster declares none: give the raster a CRS, or pass "
+                         "declared_crs (--target-crs in groundcontrol-assess)")
     if frame == "true" and kind == "none":
         raise ValueError("frame='true' needs the raster's CRS, and this raster declares none; "
                          "use frame='grid' for lengths and directions in raster units")
@@ -1349,12 +1355,18 @@ def _check_frame(frame, crs) -> str:
     return kind
 
 
-def _point_jacobian(crs, x, y):
+def _point_jacobian(crs, x, y, radius: bool = False):
     """The local map from true east/north meters to grid units at each point
     (:func:`groundcontrol.crs.grid_jacobian`, on the ellipsoid), NaN where the
-    point is not finite."""
+    point is not finite. ``radius`` as in :func:`_check_frame`."""
     hcrs = horizontal_2d(crs)
     geod = hcrs.geodetic_crs
+    if (geod is None or geod.prime_meridian.longitude != 0) and radius:
+        raise NotImplementedError(
+            f"radius= maps a disc of meters on the ground into the grid, which needs a "
+            f"Greenwich-based CRS, got {hcrs.name!r}: sample this raster with "
+            "method='linear' or 'nearest' and no radius, or warp it with an exact transform "
+            "to a Greenwich-based CRS")
     if geod is None or geod.prime_meridian.longitude != 0:
         raise NotImplementedError(
             f"frame='true' needs a Greenwich-based CRS, got {hcrs.name!r}; use frame='grid'")
@@ -1367,14 +1379,14 @@ def _point_jacobian(crs, x, y):
     return A
 
 
-def _local_map(crs, kind, x, y):
+def _local_map(crs, kind, x, y, radius: bool = False):
     """The map ``A`` from true east/north meters to CRS units at each point:
     :func:`groundcontrol.crs.grid_jacobian` on a projected raster and
     :func:`groundcontrol.crs.geographic_jacobian` on a geographic one. On a
     geographic raster ``x`` is longitude and ``y`` latitude, in the CRS's angular
-    unit, as GDAL's geotransform gives them."""
+    unit, as GDAL's geotransform gives them. ``radius`` as in :func:`_check_frame`."""
     if kind == "projected":
-        return _point_jacobian(crs, x, y)
+        return _point_jacobian(crs, x, y, radius)
     h = horizontal_2d(crs)
     deg_per_unit = np.degrees(h.axis_info[0].unit_conversion_factor)
     return geographic_jacobian(h, x * deg_per_unit, y * deg_per_unit)
@@ -1680,20 +1692,21 @@ def sample_kernel(r, x, y, *, points_crs, shape, length, width, azimuth=None,
         grid.close()
 
 
-def _kernel_core(grid, x, y, shape, L, Wd, az, stats, mvf, frame, block):
-    """:func:`sample_kernel` on an open, checked grid with validated arguments."""
+def _kernel_core(grid, x, y, shape, L, Wd, az, stats, mvf, frame, block, radius=False):
+    """:func:`sample_kernel` on an open, checked grid with validated arguments.
+    ``radius``: called by the radius mode of :func:`sample_raster`."""
     n = x.size
     out = {"count": np.zeros(n, dtype="int64"), "valid_fraction": np.zeros(n),
            "off_x": np.full(n, np.nan), "off_y": np.full(n, np.nan)}
     for name in stats:
         out[name] = np.full(n, np.nan)
-    kind = _check_frame(frame, grid.crs)
+    kind = _check_frame(frame, grid.crs, radius)
     row, col, du, dv, inb = grid.index(x, y)
     pin = np.where(inb)[0]
     if not pin.size:
         return out
     if frame == "true":
-        A = _local_map(grid.crs, kind, x[pin], y[pin])
+        A = _local_map(grid.crs, kind, x[pin], y[pin], radius)
     else:
         A = np.broadcast_to(np.eye(2), (pin.size, 2, 2))
     G = A / np.array([grid.a, grid.e])[None, :, None]

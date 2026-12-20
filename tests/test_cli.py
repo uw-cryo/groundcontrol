@@ -663,12 +663,21 @@ def _plane_tif_nad83(tmp_path, name="plane_n83.tif"):
     return path
 
 
+def _move_to_seattle(path):
+    """Shift a UTM 10N test raster from the equator (x 50 m, y 40 m, where
+    NAVD88 is not defined) to Seattle (47.4 N, 122.3 W): the --vdatum
+    check refuses a vertical that PROJ cannot use over the footprint."""
+    with rasterio.open(path, "r+") as dst:
+        dst.transform = Affine(1.0, 0.0, 550000.0, 0.0, -1.0, 5250000.0)
+    return path
+
+
 def test_vdatum_target_crs_helper(tmp_path):
     """--vdatum resolver: product 2D horizontal + vertical spec -> 3D target."""
     import pyproj
 
     from groundcontrol.cli import _vdatum_target_crs
-    dsm = _plane_tif_nad83(tmp_path)
+    dsm = _move_to_seattle(_plane_tif_nad83(tmp_path))
     c = pyproj.CRS(_vdatum_target_crs({"DSM": dsm}, "ellipsoid"))
     assert len(c.axis_info) == 3
     assert [a.direction for a in c.axis_info] == ["east", "north", "up"]
@@ -774,7 +783,7 @@ def test_vdatum_refuses_wgs84_ensemble_and_offers_realizations(tmp_path, monkeyp
 
     from groundcontrol.cli import _vdatum_target_crs
     from groundcontrol.geodesy import build_utm_itrf2014_3d
-    ens = _plane_tif_wgs84(tmp_path)
+    ens = _move_to_seattle(_plane_tif_wgs84(tmp_path))
     with pytest.raises(ValueError, match="ENSEMBLE.*realization"):
         _vdatum_target_crs({"DSM": ens}, "ellipsoid")
     # an ORTHOMETRIC vertical on an ensemble grid auto-rebases the
@@ -809,8 +818,9 @@ def test_vdatum_presets_and_polar_rebase(tmp_path):
     wkt = _vdatum_target_crs({"DSM": ens}, "earthdem")
     assert pyproj.CRS(wkt).equals(build_utm_itrf2014_3d(32610))
     assert VDATUM_PRESETS["precision3d"] == "ellipsoid:g1674"
-    assert set(VDATUM_PRESETS) == {"3dep", "cop30", "precision3d",
-                                   "earthdem", "arcticdem", "rema"}
+    assert set(VDATUM_PRESETS) == {"3dep", "cop30", "srtm", "nasadem",
+                                   "precision3d", "earthdem", "arcticdem",
+                                   "rema"}
     c = with_vdatum("EPSG:3413", "ellipsoid:itrf2014")   # ArcticDEM grid
     assert c.name.startswith("ITRF2014 /")
     assert len(c.axis_info) == 3
@@ -820,6 +830,30 @@ def test_vdatum_presets_and_polar_rebase(tmp_path):
     want = CompoundCRS(name="x", components=[pyproj.CRS.from_epsg(9000),
                                              pyproj.CRS.from_epsg(3855)])
     assert cop.equals(want)
+    # srtm and nasadem: EGM96 heights on the same rebased grid
+    egm96 = CompoundCRS(name="x", components=[pyproj.CRS.from_epsg(9000),
+                                              pyproj.CRS.from_epsg(5773)])
+    for key in ("srtm", "nasadem"):
+        assert with_vdatum("EPSG:4326", VDATUM_PRESETS[key]).equals(egm96)
+
+
+def test_vdatum_egm96_presets_resolve_and_print_note(tmp_path, capsys):
+    """srtm/nasadem give EGM96 heights on the product's own grid rebased to
+    ITRF2014, and print the dated note, including the ellipsoidal caveat."""
+    import pyproj
+
+    from groundcontrol.cli import _vdatum_target_crs
+    ens = _plane_tif_wgs84(tmp_path)
+    for key in ("SRTM", "nasadem"):
+        crs = pyproj.CRS(_vdatum_target_crs({"DSM": ens}, key))
+        horiz, vert = crs.sub_crs_list
+        assert vert.equals(pyproj.CRS.from_epsg(5773))
+        assert horiz.geodetic_crs.equals(pyproj.CRS.from_epsg(9000))
+        assert horiz.coordinate_operation.name == "UTM zone 10N"
+    err = capsys.readouterr().err
+    assert "preset 'srtm' -> EPSG:5773:itrf2014" in err
+    assert "preset 'nasadem' -> EPSG:5773:itrf2014" in err
+    assert "ellipsoidal" in err and "[as of 2026-12]" in err
 
 
 def test_assess_ensemble_refusal_names_pgc_presets(tmp_path, monkeypatch):
@@ -1059,3 +1093,53 @@ def test_default_site_name_common_prefix_cuts_to_separator():
     # prefix with no separator at all degrades to the first stem, never "D"
     assert _default_site_name({
         "DSM": "/d/DSM_mos.tif", "DTM": "/d/DTM_mos.tif"}) == "DSM_mos"
+
+
+def _geog_tif(tmp_path, epsg, name):
+    """A small flat raster in a geographic CRS near Atlanta."""
+    path = tmp_path / name
+    with rasterio.open(path, "w", driver="GTiff", height=10, width=10, count=1,
+                       dtype="float32", crs=f"EPSG:{epsg}",
+                       transform=Affine(0.001, 0.0, -84.45, 0.0, -0.001, 33.65)) as dst:
+        dst.write(np.full((10, 10), 300.0, dtype="float32"), 1)
+    return str(path)
+
+
+def test_warn_bare_nad83_names_the_shift(tmp_path, monkeypatch, capsys):
+    """Plain NAD83 (EPSG:4269, as on USGS 3DEP seamless DEMs) gets a warning
+    with the NAD83(1986)-(2011) shift at the products' center; NAD83(2011)
+    gets none."""
+    from groundcontrol import crs as gc_crs
+    from groundcontrol.cli import _warn_bare_nad83
+
+    calls = []
+
+    def fake_shift(lon, lat, frm, **kw):
+        calls.append((lon, lat, frm))
+        return gc_crs.RealizationShift(np.array([0.2]), np.array([0.1]), frm,
+                                       "NAD83(2011)", "fake", "", 0.2)
+
+    monkeypatch.setattr(gc_crs, "realization_shift", fake_shift)
+    dem = _geog_tif(tmp_path, 4269, "seamless.tif")
+    _warn_bare_nad83("EPSG:4269+5703", {"DEM": dem})
+    err = capsys.readouterr().err
+    assert "plain NAD83" in err and "0.22 m from NAD83(2011) here" in err
+    assert 'docs/vdatum.md, "Plain NAD83 (EPSG:4269)"' in err
+    assert calls and calls[0][2] == "NAD83(1986)"
+    _warn_bare_nad83("EPSG:6318+5703", {"DEM": _geog_tif(tmp_path, 6318, "n2011.tif")})
+    _warn_bare_nad83("EPSG:4326+3855", {"DEM": dem})
+    assert capsys.readouterr().err == ""
+
+
+def test_warn_bare_nad83_survives_missing_shift(tmp_path, monkeypatch, capsys):
+    """No grid for the shift: the warning still prints, without a number."""
+    from groundcontrol import crs as gc_crs
+    from groundcontrol.cli import _warn_bare_nad83
+    from groundcontrol.crs import NoTransformPathError
+
+    def boom(*a, **k):
+        raise NoTransformPathError("no grid")
+
+    monkeypatch.setattr(gc_crs, "realization_shift", boom)
+    _warn_bare_nad83("EPSG:4269+5703", {"DEM": _geog_tif(tmp_path, 4269, "s.tif")})
+    assert "an unknown distance" in capsys.readouterr().err

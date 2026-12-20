@@ -314,6 +314,8 @@ def _classify_input(path):
 VDATUM_PRESETS = {
     "3dep": "EPSG:5703",
     "cop30": "EPSG:3855:itrf2014",
+    "srtm": "EPSG:5773:itrf2014",
+    "nasadem": "EPSG:5773:itrf2014",
     "precision3d": "ellipsoid:g1674",
     "earthdem": "ellipsoid:itrf2014",
     "arcticdem": "ellipsoid:itrf2014",
@@ -325,10 +327,18 @@ VDATUM_PRESETS = {
 #: will replace NAVD88; PGC registration policies change per release);
 #: the note is printed at resolve time so the assumption is on the record.
 _PRESET_NOTES = {
-    "3dep": "NAVD88 orthometric as delivered (GEOID18-realized chain; the "
-            "NSRS 2022 modernization will change this) [as of 2026-08]",
+    "3dep": "NAVD88 orthometric as delivered (CONUS, GEOID18 in the "
+            "transform chain; Alaska, GEOID12B; elsewhere the datum is set "
+            "per project and this preset is refused; the NSRS 2022 "
+            "modernization will change this) [as of 2026-08]",
     "cop30": "Copernicus GLO-30/90: EGM2008 heights, grid rebased to "
              "ITRF2014 [as of 2026-08]",
+    "srtm": "SRTM v3 (GL1/GL3): EGM96 heights, grid rebased to ITRF2014; "
+            "not for SRTM DEMs converted to ellipsoidal heights "
+            "[as of 2026-12]",
+    "nasadem": "NASADEM_HGT void-filled heights: EGM96, grid rebased to "
+               "ITRF2014; the SRTM-only float heights are ellipsoidal and "
+               "need another --vdatum [as of 2026-12]",
     "precision3d": "Vantor-stated WGS84 G1674 (= ITRF2008 @ 2005.0) "
                    "[as of 2026-08]",
     "earthdem": "UNREGISTERED strips + mosaics (v1.1): meters-level "
@@ -392,17 +402,26 @@ def _vdatum_target_crs(products, vdatum):
     import pyproj
     import rasterio
 
+    from rasterio.warp import transform_bounds
+
     from groundcontrol.assess import has_vertical_axis
-    from groundcontrol.geodesy import with_vdatum
+    from groundcontrol.geodesy import check_vertical_reachable, with_vdatum
     key = vdatum.strip().lower()
+    label = f"--vdatum {vdatum.strip()}"
     if key in VDATUM_PRESETS:
+        label = f"--vdatum {key} ({VDATUM_PRESETS[key]})"
         print(f"--vdatum preset '{key}' -> {VDATUM_PRESETS[key]} "
               f"({_PRESET_NOTES[key]})", file=sys.stderr)
         vdatum = VDATUM_PRESETS[key]
     seen = {}
+    non_meter = {}
+    footprints = []
     for name, path in products.items():
         with rasterio.open(path) as src:
             crs = src.crs
+            if crs is not None:
+                footprints.append(transform_bounds(crs, "EPSG:4326",
+                                                   *src.bounds))
         if crs is None:
             raise ValueError(f"--vdatum: product {name}={path} has no CRS "
                              "to attach the vertical datum to; pass the "
@@ -433,15 +452,7 @@ def _vdatum_target_crs(products, vdatum):
         if crs.is_projected and any(
                 abs(a.unit_conversion_factor - 1.0) > 1e-12
                 for a in crs.axis_info):
-            # the rebase keeps these axes (H1) but the composed target's
-            # HEIGHT axis is metres, and groundcontrol assumes elevations
-            # are metres throughout — a raster storing ftUS heights would
-            # be wrong by 3.28x. Full ftUS support is deferred; be loud.
-            print(f"warning: product {name} uses non-metre horizontal "
-                  f"units ({crs.axis_info[0].unit_name}); elevations are "
-                  "assumed METRES — a raster storing survey-foot heights "
-                  "will be wrong by 3.28x (full ftUS support pending)",
-                  file=sys.stderr)
+            non_meter[name] = crs.axis_info[0].unit_name
         seen[name] = crs
     first = next(iter(seen.values()))
     for name, crs in seen.items():
@@ -450,9 +461,78 @@ def _vdatum_target_crs(products, vdatum):
             raise ValueError("--vdatum: products declare different "
                              f"horizontal CRSs {names}; pass --target-crs")
     out = with_vdatum(first, vdatum)
+    # the vertical must be usable where the products are: NAVD88 has no
+    # geoid operation in Hawaii, Puerto Rico or the Pacific territories,
+    # and a target built on it there compared control in another height
+    # datum, or with no geoid step, as if it were NAVD88
+    w = min(b[0] for b in footprints)
+    s = min(b[1] for b in footprints)
+    e = max(b[2] for b in footprints)
+    n = max(b[3] for b in footprints)
+    check_vertical_reachable(out, (w, s, e, n), label=label)
     print(f"target CRS: {out.name} (product horizontal + --vdatum "
           f"{vdatum})", file=sys.stderr)
+    if non_meter:
+        # the raster's values are read as heights in the TARGET's height
+        # unit, which comes from the --vdatum vertical (meters for
+        # EPSG:5703, US survey feet for EPSG:6360), not from the horizontal
+        # unit. A raster storing heights in the other unit is off by
+        # 3.28x, and nothing in the file says which it stores.
+        v_unit = next((a.unit_name for a in out.axis_info
+                       if a.direction.lower() in ("up", "down")), "unknown")
+        for name, h_unit in non_meter.items():
+            print(f"warning: product {name} has {h_unit} horizontal units; "
+                  f"its raster values are read as heights in {v_unit} "
+                  f"(the --vdatum vertical's unit) — if the raster stores "
+                  "heights in another unit, dz is off by that ratio "
+                  "(3.28x between meters and feet). dz and its statistics "
+                  "are reported in meters", file=sys.stderr)
     return out.to_wkt()
+
+
+def _warn_bare_nad83(target_crs, products):
+    """Warn when the target's horizontal is plain NAD83 (EPSG:4269 and its
+    projections), which names no realization; the warning gives the
+    NAD83(1986)-(2011) shift at the products' center. Nothing about the run
+    changes. Why, and the 3DEP case: docs/vdatum.md, "Plain NAD83
+    (EPSG:4269)"."""
+    import pyproj
+    import rasterio
+    from rasterio.warp import transform_bounds
+
+    from groundcontrol.crs import nad83_realization, realization_shift
+    crs = pyproj.CRS.from_user_input(target_crs)
+    try:
+        r = nad83_realization(crs)
+    except ValueError:
+        return
+    if r is None or not r.bare:
+        return
+    boxes = []
+    for path in products.values():
+        with rasterio.open(path) as src:
+            if src.crs is not None:
+                boxes.append(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
+    dist, why = "an unknown distance", " (the NADCON5 shift could not be computed)"
+    if boxes:
+        w = min(b[0] for b in boxes)
+        s = min(b[1] for b in boxes)
+        e = max(b[2] for b in boxes)
+        n = max(b[3] for b in boxes)
+        lon, lat = (w + e) / 2, (s + n) / 2
+        try:
+            rs = realization_shift([lon], [lat], "NAD83(1986)",
+                                   aoi_bounds_4326=(w, s, e, n))
+            dist, why = f"{float(rs.magnitude[0]):.2f} m", ""
+        except Exception:   # a missing grid or an area NADCON5 does not cover
+            pass
+    print("warning: the target's horizontal datum is plain NAD83 "
+          f"({r.datum_name}), which names no realization. PROJ treats it "
+          f"as NAD83(1986), which is {dist} from NAD83(2011) here{why}, so "
+          "control positions may be off by up to that much (heights are "
+          "unaffected). If you know the realization, pass the full frame "
+          'with --target-crs. See docs/vdatum.md, "Plain NAD83 (EPSG:4269)".',
+          file=sys.stderr)
 
 
 def _embedded_target_crs(products):
@@ -792,7 +872,8 @@ def assess_dem_main(argv=None) -> int:
                         "'ellipsoid:<realization>' (itrf2020/itrf2014/itrf2008/"
                         "g2139/g1674 — REQUIRED for WGS84-ensemble horizontals "
                         "like EPSG:326xx), a product PRESET (3dep, cop30, "
-                        "precision3d, earthdem, arcticdem, rema — the "
+                        "srtm, nasadem, precision3d, earthdem, arcticdem, "
+                        "rema — the "
                         "researched source-delivery frame, dated; see "
                         "docs/vdatum.md), "
                         "or any vertical CRS ('EPSG:5703' NAVD88, 'EPSG:3855' "
@@ -993,6 +1074,7 @@ def assess_dem_main(argv=None) -> int:
         target_crs = _preflight(_vdatum_target_crs, products, args.vdatum)
     if target_crs is None:
         target_crs = _embedded_target_crs(products)
+    _warn_bare_nad83(target_crs, products)
     # explicit landing override (the fetch CLI's flag): validated here;
     # the AUTO derivation happens after the AOI is resolved — the landing
     # is a property of WHERE the AOI is, never of the target frame (a

@@ -68,11 +68,31 @@ def test_parse_nde_sample():
 def test_vert_crs_mapping_is_honest():
     """vertical_crs maps the actual vertDatum string; unknown -> NA, never assumed."""
     import pandas as pd
-    s = pd.Series(["NAVD 88", "NGVD 29", " ", "", None])
+    s = pd.Series(["NAVD 88", "NGVD 29", "PRVD02", "VIVD09", "GUVD04", "GUVD63",
+                   "NMVD03", "ASVD02", "LMSL", " ", "", None])
     out = ngs._vert_crs(s)
-    assert out.iloc[0] == "EPSG:5703"
-    assert out.iloc[1] == "EPSG:7968"
-    assert out.iloc[2:].isna().all()
+    assert out.iloc[:8].tolist() == ["EPSG:5703", "EPSG:7968", "EPSG:6641", "EPSG:6642",
+                                     "EPSG:6644", "EPSG:6639", "EPSG:6640", "EPSG:6643"]
+    assert out.iloc[8:].isna().all()       # LMSL and blanks: no EPSG vertical
+
+
+def test_parse_nde_native_frame_follows_published_vertical_datum():
+    """native_crs carries each mark's own vertical datum; a height on an
+    unknown datum (LMSL) has no native frame. It used to be +5703 for every
+    row, so PRVD02 and LMSL heights were re-targeted as NAVD88."""
+    import pandas as pd
+    rec = json.loads((DATA / "ngs_nde_sample.json").read_text())[0]
+    rows = []
+    for i, vd in enumerate(("NAVD 88", "NGVD 29", "PRVD02", "LMSL")):
+        r = dict(rec)
+        r.update(pid=f"XX000{i}", vertDatum=vd, posDatum="NAD 83(2011)", orthoHt="10.0")
+        rows.append(r)
+    out = ngs.parse_nde(rows)
+    assert out["native_crs"].iloc[:3].tolist() == [
+        "EPSG:6318+5703", "EPSG:6318+7968", "EPSG:6318+6641"]
+    assert out["native_crs"].iloc[3] is pd.NA
+    assert out[["native_x", "native_y", "native_h"]].iloc[3].isna().all()
+    assert out["height"].iloc[3] == 10.0          # the published value is kept
 
 
 def test_parse_nde_empty():

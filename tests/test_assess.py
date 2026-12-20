@@ -414,7 +414,8 @@ def test_transform_control_xform_acc_column():
 def test_transform_control_rejects_mismatched_declared_crs():
     """A 3D-tagged (ellipsoidal-height) frame under the default NAVD88 landing
     would get the geoid undulation applied to already-ellipsoidal heights —
-    and the dh_stats tripwire would read like a plausible geoid signal."""
+    and the h_ell - H values logged in dh_stats would look like an ordinary
+    geoid height, not an error."""
     ctl = _control_6319()  # declares EPSG:6319
     with pytest.raises(ValueError, match="refusing to reinterpret"):
         transform_control(ctl, UTM12_3D, aoi_bounds_4326=AOI_AZ)
@@ -737,3 +738,143 @@ def test_stats_table_shows_robust_rmse_and_flag_count():
     # a median flagged with * still fits its cell, and so does +/-99.99
     wide = stats_table([("NVA", dz - 99.9, "k")], flagged={"NVA"})
     assert len({len(t) for t, _c, _b in wide}) == 1
+
+
+FTUS = 0.30480060960121924   # meters per US survey foot
+
+
+def test_height_unit_factor():
+    from groundcontrol.assess import height_unit_factor
+    assert height_unit_factor("EPSG:6360") == pytest.approx(FTUS)
+    assert height_unit_factor("EPSG:2926+6360") == pytest.approx(FTUS)
+    assert height_unit_factor("EPSG:6340+5703") == 1.0
+    assert height_unit_factor("EPSG:2926") == 1.0    # no height axis
+    assert height_unit_factor(None) == 1.0
+
+
+def test_transform_control_dh_stats_in_meters_for_ftus_target():
+    """h_ell is in the target's ftUS, and the h_ell - H values logged in
+    dh_stats are in meters (they had subtracted meters from feet: 328.08 -
+    100 for a pure unit conversion)."""
+    ctl = gpd.GeoDataFrame(
+        {"source": ["ngs", "ngs"], "point_type": ["monument", "monument"],
+         "id": ["A", "B"], "height": [100.0, 3.0],
+         "vertical_crs": ["EPSG:5703", "EPSG:5703"]},
+        geometry=gpd.points_from_xy([-122.69, -122.6], [48.22, 48.3]),
+        crs="EPSG:6318")
+    out, info = transform_control(ctl, "EPSG:6318+6360",
+                                  source_crs="EPSG:6318+5703",
+                                  aoi_bounds_4326=(-122.8, 48.1, -122.5, 48.4))
+    np.testing.assert_allclose(out["h_ell"], [100.0 / FTUS, 3.0 / FTUS])
+    assert info["dh_stats"]["median"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_sample_products_dz_in_meters_for_ftus_target(tmp_path):
+    """A target whose height axis is ftUS (EPSG:6360) gives h_ell and the
+    sampled heights in ftUS; dz_<name> is converted to meters so that the
+    _m statistics and the figures' meter labels hold."""
+    t = Affine(1.0, 0.0, 1000.0, 0.0, -1.0, 2000.0)
+    path = tmp_path / "dem_ftus.tif"
+    with rasterio.open(path, "w", driver="GTiff", height=10, width=10,
+                       count=1, dtype="float64", crs="EPSG:2926",
+                       transform=t) as dst:
+        dst.write(np.full((10, 10), 100.0), 1)
+    pts = gpd.GeoDataFrame(
+        {"source": ["ngs"] * 3, "point_type": ["monument"] * 3,
+         "h_ell": [90.0, 100.0, 110.0]},                         # ftUS
+        geometry=gpd.points_from_xy([1003.0, 1005.0, 1007.0],
+                                    [1995.0, 1995.0, 1995.0]),
+        crs="EPSG:2926+6360")
+    out = sample_products(pts, {"DEM": str(path)},
+                          declared_crs="EPSG:2926+6360")
+    np.testing.assert_allclose(out["h_DEM"], [100.0, 100.0, 100.0])  # ftUS
+    np.testing.assert_allclose(out["dz_DEM"], [10 * FTUS, 0.0, -10 * FTUS])
+    stats = summarize_dz(out)
+    allrow = stats[stats["segment"] == "ALL"].iloc[0]
+    assert allrow["median_m"] == pytest.approx(0.0, abs=1e-9)
+    assert allrow["nmad_m"] == pytest.approx(1.4826 * 10 * FTUS, rel=1e-3)
+
+
+def _ngs_marks(vert_datums, lon=-104.99, lat=39.74, h=1600.0):
+    """NGS datasheet records at one point, differing only in vertDatum."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from groundcontrol.sources import ngs
+    rec = _json.loads((_Path(__file__).parent / "data" / "ngs_nde_sample.json")
+                      .read_text())[0]
+    rows = []
+    for i, vd in enumerate(vert_datums):
+        r = dict(rec)
+        r.update(pid=f"XX{i:04d}", vertDatum=vd, posDatum="NAD 83(2011)",
+                 lat=str(lat), lon=str(lon), orthoHt=str(h))
+        rows.append(r)
+    out = ngs.parse_nde(rows)
+    return out.set_geometry(gpd.points_from_xy([lon] * len(out), [lat] * len(out)),
+                            crs="EPSG:6318")
+
+
+def test_transform_control_leaves_non_navd88_ngs_heights_out():
+    """PRVD02 and LMSL marks under a NAVD88 target stay NaN. Every NGS row
+    used to carry native_crs +5703, and the native re-target then used
+    their heights as NAVD88 (1600.0 m out for 1600.0 m in)."""
+    ctl = _ngs_marks(["NAVD 88", "PRVD02", "LMSL"])
+    out, _ = transform_control(ctl, "EPSG:6342+5703",
+                               aoi_bounds_4326=(-105.1, 39.6, -104.9, 39.8))
+    assert out["h_ell"].iloc[0] == pytest.approx(1600.0)
+    assert out["h_ell"].iloc[1:].isna().all()
+
+
+@pytest.mark.network
+def test_transform_control_converts_ngvd29_ngs_heights():
+    """An NGVD29 mark is re-targeted through PROJ's NGVD29 -> NAVD88
+    operation (+0.918 m at Denver), not used as NAVD88."""
+    ctl = _ngs_marks(["NAVD 88", "NGVD 29"])
+    out, _ = transform_control(ctl, "EPSG:6342+5703",
+                               aoi_bounds_4326=(-105.1, 39.6, -104.9, 39.8))
+    assert out["h_ell"].iloc[0] == pytest.approx(1600.0)
+    assert out["h_ell"].iloc[1] == pytest.approx(1600.918, abs=0.01)
+
+
+def test_transform_control_local_datum_target_uses_native_heights():
+    """Puerto Rico, target on PRVD02: PROJ has no NAVD88 operation there,
+    so the landing chain (EPSG:6318+5703) cannot reach the target. Positions
+    move horizontally and heights come from each row's native frame: the
+    PRVD02 mark keeps its height, the NAVD88-labelled one gets NaN. This
+    used to stop the run with NoTransformPathError."""
+    lon, lat = -66.1, 18.42
+    ctl = _ngs_marks(["PRVD02", "NAVD 88"], lon=lon, lat=lat, h=5.0)
+    tgt = "EPSG:6318+6641"
+    out, info = transform_control(ctl, tgt,
+                                  aoi_bounds_4326=(lon - .1, lat - .1, lon + .1, lat + .1))
+    assert out["h_ell"].iloc[0] == pytest.approx(5.0)
+    assert np.isnan(out["h_ell"].iloc[1])
+    assert "no operation from the declared source vertical" in info["vertical_note"]
+
+
+def test_transform_control_native_missing_grid_raises(monkeypatch):
+    """A native chain that exists but lacks a grid stops the run instead of
+    leaving the rows NaN; a native chain with no operation stays masked."""
+    from groundcontrol import assess
+    from groundcontrol.crs import NoTransformPathError
+
+    real = assess.get_transformer
+    lon, lat = -66.1, 18.42
+    aoi = (lon - .1, lat - .1, lon + .1, lat + .1)
+
+    def native_fails(unavailable):
+        def fake(src, dst, **kw):
+            if str(src).endswith("+6641"):       # the PRVD02 mark's native chain
+                raise NoTransformPathError(
+                    "native", {"unavailable_operations": unavailable})
+            return real(src, dst, **kw)
+        return fake
+
+    ctl = _ngs_marks(["PRVD02"], lon=lon, lat=lat, h=5.0)
+    missing = [{"name": "op", "grids": ["us_noaa_nadcon5_x.tif"]}]
+    monkeypatch.setattr(assess, "get_transformer", native_fails(missing))
+    with pytest.raises(NoTransformPathError):
+        transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+    monkeypatch.setattr(assess, "get_transformer", native_fails([]))
+    out, _ = transform_control(ctl, "EPSG:6318+6641", aoi_bounds_4326=aoi)
+    assert out["h_ell"].isna().all()

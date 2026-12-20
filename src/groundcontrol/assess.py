@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from groundcontrol.crs import get_transformer
+from groundcontrol.crs import NoTransformPathError, get_transformer
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
@@ -161,6 +161,24 @@ def has_vertical_axis(crs) -> bool:
     return bool(vertical) and len(horizontal) >= 2
 
 
+def height_unit_factor(crs) -> float:
+    """Meters per unit of ``crs``'s height axis: 1.0 for meters,
+    0.3048006096 for US survey feet (``EPSG:6360``, NAVD88 height (ftUS)),
+    and 1.0 when ``crs`` is None or has no height axis. Heights landed in a
+    target frame (``h_ell``, ``h_<product>``) are in this unit; dz and its
+    statistics are converted to meters with it.
+    """
+    import pyproj
+
+    if crs is None:
+        return 1.0
+    crs = pyproj.CRS.from_user_input(crs)
+    for a in crs.axis_info:
+        if a.direction.lower() in ("up", "down"):
+            return float(a.unit_conversion_factor)
+    return 1.0
+
+
 def transform_control(control, target_crs, *, target_epoch=2010.0,
                       source_crs=None, aoi_bounds_4326=None):
     """Land control points into the assessed product's 3D frame.
@@ -200,8 +218,8 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         # compound tag carries height semantics and must match exactly — an
         # EPSG:6319 (ellipsoidal-height) frame run under the default NAVD88
         # landing would get the geoid undulation applied to already-
-        # ellipsoidal heights, and the dh_stats tripwire would then read like
-        # a plausible geoid signal instead of an error.
+        # ellipsoidal heights, and the h_ell - H values logged in dh_stats
+        # would then look like an ordinary geoid height, not an error.
         horiz = (assumed.sub_crs_list[0] if assumed.is_compound
                  else assumed.to_2d())
 
@@ -262,7 +280,29 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
             "EGM2008).")
     if aoi_bounds_4326 is None:
         aoi_bounds_4326 = tuple(control.to_crs("EPSG:4326").total_bounds)
-    t = get_transformer(src, target_crs, aoi_bounds_4326=aoi_bounds_4326)
+    src_heights_ok = True
+    try:
+        t = get_transformer(src, target_crs, aoi_bounds_4326=aoi_bounds_4326)
+    except NoTransformPathError as exc:
+        # PROJ has NO operation (not one that lacks a grid, which stays a
+        # hard error) between the declared source's vertical and the
+        # target's over this AOI: NAVD88 -> PRVD02 in Puerto Rico. Move
+        # positions with the horizontal members and take heights only from
+        # each row's native frame below (an NGS PRVD02 mark carries
+        # +6641); a row without one gets h_ell = NaN.
+        src_c = pyproj.CRS(src)
+        if (exc.diagnostics.get("unavailable_operations")
+                or not (src_c.is_compound and tgt.is_compound)):
+            raise
+        t = get_transformer(src_c.sub_crs_list[0], tgt.sub_crs_list[0],
+                            aoi_bounds_4326=aoi_bounds_4326)
+        src_heights_ok = False
+        logger.warning(
+            "transform_control: PROJ has no operation from %s to %s here; "
+            "positions move with %s, and heights come only from each "
+            "row's native frame (rows without one get h_ell = NaN)",
+            src_c.sub_crs_list[1].name, tgt.sub_crs_list[1].name,
+            t.description)
     H = control["height"].to_numpy(dtype="float64")
     # per-row VERTICAL compatibility (2026-08-30, found when ngl joined the
     # default sources): the declared source chain is valid only for rows
@@ -343,6 +383,10 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
             if incompat.any():
                 H = H.copy()
                 H[incompat.to_numpy(dtype=bool)] = np.nan
+    if not src_heights_ok:
+        # no row's height can use the declared source chain
+        incompat = pd.Series(True, index=control.index)
+        H = np.full(len(control), np.nan)
     E, N, h_ell, _ = t.transform(
         control.geometry.x.to_numpy(dtype="float64"),
         control.geometry.y.to_numpy(dtype="float64"),
@@ -413,6 +457,17 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
                     E2, N2, h2, _ = t2.transform(nx[usable], ny[usable],
                                                  nh[usable], tt2[usable],
                                                  errcheck=True)
+                except NoTransformPathError as exc:
+                    # an operation that exists but lacks a grid stops the
+                    # run, as on the declared chain: masking it would turn
+                    # a fixable install problem (PROJ_NETWORK=ON) into NaN
+                    # heights. No operation at all stays masked.
+                    if exc.diagnostics.get("unavailable_operations"):
+                        raise
+                    logger.warning("transform_control: native chain %s -> "
+                                   "target unavailable (%s); rows stay masked",
+                                   ncrs, exc)
+                    continue
                 except Exception as exc:
                     logger.warning("transform_control: native chain %s -> "
                                    "target unavailable (%s); rows stay masked",
@@ -440,7 +495,14 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
                             "native %s (chain: %s)", int(usable.sum()), ncrs,
                             t2.description)
         n_vert_excluded = int(incompat.sum()) - n_vert_native
-        if incompat.any():
+        if not src_heights_ok:
+            vert_note = (
+                f"no operation from the declared source vertical to the "
+                f"target's here: {n_vert_native} of {len(control)} row(s) "
+                f"re-targeted from native 3D coordinates through their own "
+                f"chain, {n_vert_excluded} left with h_ell=NaN.")
+            logger.warning("transform_control: %s", vert_note)
+        elif incompat.any():
             # NA rows are now refused (never guessed), so the note's value
             # list must survive NA: sorted() raises on pd.NA comparison
             vc_bad = control.loc[incompat, "vertical_crs"].astype("string")
@@ -463,7 +525,9 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
     # for re-targeted rows; NaN where masked (never silently zero)
     out["xform_acc_m"] = acc_row
     out = out.set_geometry(gpd.points_from_xy(E, N), crs=target_crs)
-    dh = h_ell - H
+    # h_ell is in the target's height unit (US survey feet for EPSG:6360)
+    # and H in meters (schema), so convert h_ell before differencing
+    dh = h_ell * height_unit_factor(tgt) - H
     finite = np.isfinite(dh)
     info = {
         "source_crs": str(source_crs or CONTROL_LANDING_CRS),
@@ -475,13 +539,17 @@ def transform_control(control, target_crs, *, target_epoch=2010.0,
         "n_vertical_excluded": n_vert_excluded,
         "n_vertical_native": n_vert_native,
         "vertical_note": vert_note,
-        # h_ell - H == applied geoid undulation + frame tie; a gross-error tripwire
+        # h_ell - H, both in meters: the height change the transform
+        # applied (mostly the geoid height for an ellipsoidal target; the
+        # difference between the two height datums for an orthometric one).
+        # Its min, median and max are logged so that a wrong chain, such as
+        # a missing geoid step, shows up as an unexpected value.
         "dh_stats": {k: float(v) for k, v in
                      zip(("min", "median", "max"),
                          (np.min(dh[finite]), np.median(dh[finite]), np.max(dh[finite])))}
         if finite.any() else None,
     }
-    logger.info("transform_control: %s (accuracy %s m), h_ell-H median %s",
+    logger.info("transform_control: %s (accuracy %s m), h_ell-H median %s m",
                 info["description"], info["accuracy_m"],
                 None if info["dh_stats"] is None else f"{info['dh_stats']['median']:.2f}")
     return out, info
@@ -493,10 +561,14 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
 
     ``products`` maps a short product name (e.g. ``"DSM"``) to a raster path
     (or DataArray) **in the same CRS as** ``gdf`` (asserted per raster). Adds,
-    per product: ``h_<name>`` (sampled height) and ``dz_<name>`` (product
-    minus control, in the product's vertical reference — ellipsoidal or
-    orthometric, whichever the product declares; the figures label it
-    "dz = <name> − control").
+    per product: ``h_<name>`` (sampled height, in the height unit of
+    ``gdf``'s CRS) and ``dz_<name>`` (product minus control, in the
+    product's vertical reference — ellipsoidal or orthometric, whichever
+    the product declares; the figures label it "dz = <name> − control").
+    ``dz_<name>`` is always in meters: for a CRS whose height axis is in
+    other units (``EPSG:6360``, US survey feet) it is converted with
+    :func:`height_unit_factor`, so the ``_m`` statistics of
+    :func:`summarize_dz` and the figures' meter labels hold.
     Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n``. NaN where the
     raster has nodata or the point is outside — points in a merge-mosaic gap
     (e.g. a missing DTM tile) stay NaN and are reported, never dropped.
@@ -504,6 +576,11 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     from groundcontrol.sample import sample_raster
 
     out = gdf
+    to_m = height_unit_factor(gdf.crs)
+    if to_m != 1.0:
+        logger.info("sample_products: the target height axis is not in "
+                    "meters (%g m per unit); dz is converted to meters",
+                    to_m)
     for name, r in products.items():
         clash = [c for c in (f"h_{name}", f"dz_{name}",
                              f"h_{name}_nmad", f"h_{name}_n") if c in out.columns]
@@ -540,6 +617,8 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
             elif " minus " in c:
                 rename[c] = f"dz_{name}"
         out = out.rename(columns=rename)
+        if to_m != 1.0:
+            out[f"dz_{name}"] = out[f"dz_{name}"].astype("float64") * to_m
         n_fin = int(np.isfinite(out[f"dz_{name}"].to_numpy(dtype="float64")).sum())
         logger.info("sampled %s: %d/%d points finite", name, n_fin, len(out))
     return out

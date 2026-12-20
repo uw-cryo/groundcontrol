@@ -64,10 +64,15 @@ __all__ = [
     "preflight_vertical_transform",
 ]
 
-#: 3DEP lidar sources are NAD83(2011), epoch-reduced to 2010.0, and the
-#: NAD83(2011)<->ITRF time-dependent Helmert is evaluated at its 2010.0
-#: reference epoch, so 3DEP-derived outputs in a dynamic frame are
-#: coordinates at epoch 2010.0 (docs/crs_implementation.md §1).
+#: 3DEP lidar sources are NAD83(2011), epoch-reduced to 2010.0. With no
+#: coordinate epoch, PROJ evaluates a time-dependent Helmert at its
+#: reference epoch. That is 2010.0 for NAD83(2011)<->ITRF2014 and
+#: <->ITRF2020, so 3DEP-derived outputs on the itrf2014, itrf2020 and
+#: wgs84_g2139 targets are coordinates at epoch 2010.0
+#: (docs/crs_implementation.md §1). It is 1997.0 for
+#: NAD83(2011)<->ITRF2008, which the itrf2008 and wgs84_g1674 targets use:
+#: with no coordinate epoch those outputs are at epoch 1997.0, 0.23 m
+#: horizontally from the epoch-2010.0 position at Las Vegas.
 DEFAULT_COORDINATE_EPOCH = 2010.0
 
 #: WGS 84 (G2139) geographic 2D
@@ -204,11 +209,42 @@ def build_utm_itrf2020_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2008 (≡ WGS 84 (G1674) to ~cm; dynamic).
 
-    ⚠ Prefer this over the wgs84_g1674 target when coord_epoch is used:
-    with GDAL selecting the operation (no -ct), a WGS84-realization target
-    gets the NULL NAD83<->WGS84 tie HORIZONTALLY (~1.2-1.3 m CONUS error),
-    while the ITRF alias finds the direct time-dependent
-    ITRFxxxx<->NAD83(2011) Helmert (verified empirically, LV T2 2026-07-09).
+    With GDAL selecting the operation (no -ct), this target and wgs84_g1674
+    give the same position for some source declarations and positions more
+    than 1 m apart for others. The same holds for itrf2014 and wgs84_g2139.
+    The distances below are horizontal, from a null relabel of the source,
+    with no coordinate epoch and with epochs 2005.0 and 2020.0:
+
+    - Source declared on NAD83(2011) (geographic, UTM or Pseudo-Mercator;
+      NAVD88 or ellipsoidal heights): both targets get the
+      NAD83(2011)<->ITRF Helmert (1.2-1.5 m) and agree to 0.1 mm.
+    - Source declared on the WGS 84 ensemble without NAVD88 (EPSG:3857 in
+      2D or 3D, EPSG:4979): the G1674 and G2139 targets get a null
+      operation (0 m). The itrf2008 target gets the Helmert (1.2-1.5 m,
+      heights 0.72-0.75 m lower) after the null NAD83(2011) to WGS 84
+      operation. In gdal.Warp from EPSG:3857 the itrf2014 target is
+      1.6-1.9 m from the relabel (a route through NAD27), and the itrf2020
+      target is 1.3-1.5 m on GDAL 3.12.0 / PROJ 9.7.1 but 0-0.16 m on
+      GDAL 3.13.3 / PROJ 9.9.0.
+    - Source declared as EPSG:3857 + NAVD88 (EPSG:5703): the G1674 and
+      G2139 targets get the Helmert (1.2-1.5 m). The ITRF targets are
+      0.08-0.41 m from the relabel, because the top-ranked route applies
+      the inverse of NAD83(HARN) to WGS 84 (3) (1.14 m, with NADCON5 and
+      GEOID03 grids) before the Helmert.
+
+    From a G1150 source (EPSG:9055 + EGM2008) the paired targets differ by
+    up to 12 mm horizontally and 5 cm vertically.
+
+    3DEP EPT data are NAD83(2011) coordinates (for older surveys, an earlier
+    NAD83 realization) labelled EPSG:3857. Declared on that datum they get
+    the same position on both targets; declared as labelled they do not. So
+    declare the source on its true datum, or fix the operation with
+    :func:`epoch_pinned_pipeline`, and do not choose between this target and
+    wgs84_g1674 to work around the selection.
+
+    Measured at Las Vegas with gdal.Warp and gdaltransform on GDAL 3.12.0 /
+    PROJ 9.7.1 and on GDAL 3.13.3 / PROJ 9.9.0 (2026-12-09). The two give
+    the same numbers except for the itrf2020 case above.
     """
     return build_utm_realization_3d(utm_epsg, ITRF2008_EPSG, "ITRF2008")
 
@@ -216,8 +252,10 @@ def build_utm_itrf2008_3d(utm_epsg: int) -> CRS:
 def build_utm_itrf2014_3d(utm_epsg: int) -> CRS:
     """3D UTM CRS on ITRF2014 (≡ WGS 84 (G2139) to ~cm; dynamic).
 
-    ⚠ Same GDAL null-tie caveat as :func:`build_utm_itrf2008_3d`: use this
-    instead of wgs84_g2139 whenever coord_epoch is passed.
+    For a NAD83(2011)-declared source, gives the same position as
+    wgs84_g2139 to 0.1 mm. For a source declared on WGS 84 the two targets
+    can differ by more than 1 m; :func:`build_utm_itrf2008_3d` gives the
+    measurements.
     """
     return build_utm_realization_3d(utm_epsg, ITRF2014_EPSG, "ITRF2014")
 
@@ -240,8 +278,9 @@ def is_wgs84_ensemble(crs) -> bool:
     ~2 m-ambiguity umbrella over Transit..G2296 that EPSG:326xx/327xx and
     EPSG:4326 carry. An ensemble is not a realization: transforms to it
     are member-agnostic (PROJ's best CONUS candidate routes through
-    NAD83(HARN) + a GEOID09-era grid at 1.14 m accuracy, measured
-    2026-08-30) and heights against it are ambiguous by construction."""
+    NAD83(HARN) + a GEOID99 grid (us_noaa_g1999u*.tif) at 1.14 m
+    accuracy, measured 2026-08-30) and heights against it are ambiguous
+    by construction."""
     crs = CRS.from_user_input(crs)
     d = crs.datum
     if d is None:
@@ -460,6 +499,104 @@ def with_vdatum(horizontal, vdatum: str) -> CRS:
     return CompoundCRS(name=f"{h.name} + {v.name}", components=[h, v])
 
 
+def _height_operation_exists(geodetic_2d: CRS, vertical: CRS,
+                             aoi: AreaOfInterest) -> bool:
+    """True when PROJ has a non-ballpark operation from ellipsoidal heights
+    on ``geodetic_2d`` to ``vertical`` heights over ``aoi``: one it can
+    run, or one whose only problem is grid files that PROJ can download
+    (each has a URL). EPSG's ``WGS 84 to MSL height (1)``, for example,
+    needs an EGM2008 grid that PROJ does not distribute, so it does not
+    count."""
+    from pyproj.crs import CompoundCRS
+    compound = CompoundCRS(name=f"{geodetic_2d.name} + {vertical.name}",
+                           components=[geodetic_2d, vertical])
+    try:
+        tg = TransformerGroup(geodetic_2d.to_3d(), compound, always_xy=True,
+                              area_of_interest=aoi, allow_ballpark=False)
+    except pyproj.exceptions.ProjError:
+        return False
+    if tg.transformers:
+        return True
+    return any(op.grids and all(g.available or g.url for g in op.grids)
+               for op in tg.unavailable_operations)
+
+
+def local_vertical_crs(geodetic_2d, aoi_bounds) -> list[tuple[str, str]]:
+    """Gravity-related vertical CRSs that PROJ can relate to ellipsoidal
+    heights on ``geodetic_2d`` over ``aoi_bounds`` (west, south, east,
+    north, degrees), as ``("EPSG:<code>", name)`` pairs.
+
+    EPSG vertical CRSs whose area of use spans 180° of longitude or more
+    (EGM96, EGM2008, MSL) are left out: they are defined almost
+    everywhere and say nothing about the datum of a regional product.
+    Depth CRSs and deprecated codes are left out too.
+    """
+    from pyproj.database import query_crs_info
+    from pyproj.enums import PJType
+
+    geodetic_2d = CRS.from_user_input(geodetic_2d)
+    w, s, e, n = aoi_bounds
+    aoi = AreaOfInterest(w, s, e, n)
+    found = []
+    for info in query_crs_info(auth_name="EPSG", pj_types=PJType.VERTICAL_CRS,
+                               area_of_interest=aoi, contains=True,
+                               allow_deprecated=False):
+        a = info.area_of_use
+        if a is None:
+            continue
+        span = a.east - a.west if a.east > a.west else a.east + 360 - a.west
+        if span >= 180:
+            continue
+        v = CRS.from_epsg(int(info.code))
+        if any(ax.direction.lower() == "down" for ax in v.axis_info):
+            continue
+        if _height_operation_exists(geodetic_2d, v, aoi):
+            found.append((f"EPSG:{info.code}", info.name))
+    return found
+
+
+def check_vertical_reachable(target, aoi_bounds, *, label=None) -> None:
+    """Raise ``ValueError`` when PROJ cannot relate the gravity-related
+    heights of ``target`` to ellipsoidal heights over ``aoi_bounds``
+    (west, south, east, north, degrees).
+
+    Control heights reach a product's frame through such an operation. A
+    vertical CRS used outside the region where it is defined has none
+    (NAVD88 in Hawaii or Puerto Rico), and a target built on it would
+    compare control in another height datum, or with no geoid step, as if
+    it were on the target datum. The error lists the regional vertical
+    CRSs that PROJ can use over ``aoi_bounds``
+    (:func:`local_vertical_crs`). A target with no gravity-related
+    vertical (ellipsoidal heights) passes.
+    """
+    target = CRS.from_user_input(target)
+    vertical = next((c for c in (target.sub_crs_list or [])
+                     if c.is_vertical), None)
+    if vertical is None:
+        return
+    horizontal = next(c for c in target.sub_crs_list if not c.is_vertical)
+    geodetic_2d = horizontal.geodetic_crs
+    w, s, e, n = aoi_bounds
+    if _height_operation_exists(geodetic_2d, vertical,
+                                AreaOfInterest(w, s, e, n)):
+        return
+    local = local_vertical_crs(geodetic_2d, aoi_bounds)
+    where = f"longitude {w:.2f} to {e:.2f}, latitude {s:.2f} to {n:.2f}"
+    if local:
+        alt = ("Vertical CRSs PROJ can use here: "
+               + ", ".join(f"{c} ({nm})" for c, nm in local)
+               + ". If the product's heights are on one of them, pass it "
+               "instead.")
+    else:
+        alt = ("EPSG defines no regional vertical CRS that PROJ can use "
+               "here; pass the product's full 3D frame with --target-crs.")
+    raise ValueError(
+        f"{label or vertical.name}: PROJ has no operation between "
+        f"{vertical.name} and ellipsoidal heights on {geodetic_2d.name} "
+        f"over the product ({where}), so control heights cannot be placed "
+        f"on {vertical.name} there. {alt}")
+
+
 def build_utm_target(utm_epsg: int, output_datum: str = "wgs84_g2139") -> tuple[CRS, str]:
     """Auto-target 3D UTM CRS and its canonical WKT basename for a UTM zone
     and a selectable output datum realization.
@@ -481,15 +618,25 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
     """Resolve ONE explicit PROJ pipeline with the target coordinate epoch
     baked in (``projinfo --t_epoch``), for enforcement via gdalwarp ``-ct``.
 
-    Operation AUTO-selection proved unstable across source datum declarations
-    (LV four-frame validation 2026-07-10): GDAL free selection with
-    ``-t_coord_epoch`` null-tied the horizontal Helmert for WGS84-realization
-    targets, and flipped to null horizontal for ITRF targets when the source
-    compound declared its true NAD83(2011) base. The only robust contract is
-    an explicit pipeline. projinfo emits the top-ranked operation with
-    ``+proj=set +v_4=<epoch>`` bookends, so the time-dependent Helmert is
-    evaluated at the requested epoch without 4D input — usable as a static
-    ``-ct`` string and recordable as provenance.
+    With GDAL selecting the operation, the result changes with the source
+    declaration and the target, with or without ``-t_coord_epoch``: some
+    pairs get a null operation and some a second Helmert
+    (:func:`build_utm_itrf2008_3d` gives the measurements). An explicit
+    pipeline pins one operation for the warp and records it.
+
+    The pinned pipeline is projinfo's top-ranked operation for the CRSs as
+    declared, so it does not correct a source declared on the wrong datum.
+    At Las Vegas on PROJ 9.9.0, EPSG:3857 + NAVD88 to an ITRF2008 UTM target
+    pins two Helmerts and the GEOID03 grid, and 3D EPSG:3857 to a G1674 UTM
+    target pins no Helmert; Pseudo-Mercator on NAD83(2011) + NAVD88 pins
+    one Helmert and ``us_noaa_g2018u0.tif`` on both targets (2026-12-11).
+    Declare the source on its true datum, and name the expected grid in
+    ``require_substrings`` so that another route raises.
+
+    projinfo emits the operation with ``+proj=set +v_4=<epoch>`` bookends,
+    so the time-dependent Helmert is evaluated at the requested epoch
+    without 4D input — usable as a static ``-ct`` string and recordable as
+    provenance.
 
     This is groundcontrol's only subprocess call: ``projinfo`` ships with
     PROJ builds (conda ``proj`` package; system PROJ). pip-wheel-only envs
@@ -560,10 +707,13 @@ def epoch_pinned_pipeline(src_crs, dst_crs, coord_epoch: float,
 
 
 def navd88_offset(lon: float, lat: float) -> float:
-    """Local NAVD88-to-NAD83(2011)-ellipsoidal offset N (meters, ~-18..-35 in
-    CONUS): the ellipsoidal height of the zero-orthometric surface. Used as
-    the expected signature of an already-ellipsoidal source in a vertical
-    datum check. Requires the geoid grid (verify with the preflight first).
+    """Local NAVD88-to-NAD83(2011)-ellipsoidal offset N (meters): the
+    ellipsoidal height of the zero-orthometric surface. N is -28.18 at Las
+    Vegas and -12.96 at Leadville, CO. The GEOID18 grid
+    (us_noaa_g2018u0.tif), which extends offshore to 24-58°N, 130-60°W,
+    spans -50.7 to +3.3. Used as the expected signature of an
+    already-ellipsoidal source in a vertical datum check. Requires the geoid
+    grid (verify with the preflight first).
     """
     t = Transformer.from_crs("EPSG:6318+5703", "EPSG:6319", always_xy=True,
                              allow_ballpark=False)

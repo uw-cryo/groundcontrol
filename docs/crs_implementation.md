@@ -122,6 +122,21 @@ out = t.transform(x, y, h, tt, errcheck=True)     # only_best failures return in
   ellipsoid:<realization>` for a product); `allow_ensemble=True` accepts the null operation on the
   record for the rare case where 2 m is enough. Ensemble-vs-ensemble and realization-vs-
   realization pairs are unaffected.
+- **A route PROJ states as 1 m or worse, or with no accuracy, or a null operation between two
+  different datums, gets a warning** (`get_transformer`, so every caller): the route is used, and
+  the warning names it and why. A route with no stated accuracy warns only when it changes the
+  horizontal or vertical datum: PROJ 9.9.0 states none (-1) for a projection or unit change.
+  Measured on PROJ 9.9.0 (2026-12-11):
+  - NAD83(2011) 3D to WGS 84 (G1150) 3D: a null operation of stated accuracy 4 m.
+  - NAD83(2011) + NAVD88 to WGS 84 (G1150) 3D: 3.14 m, through the WGS 84 ensemble.
+  - NAD83(2011) + NAVD88 to ITRF2014 + EGM96 height (the `srtm` and `nasadem` targets): 11.735 m,
+    through a NAD27 chain. A 1000 m NAVD88 height comes out 0.03 m (Denver), 0.06 m (Atlanta),
+    0.11 m (Las Vegas) and 0.20 m (Seattle) above an explicit chain of GEOID18, the NAD83(2011)
+    to ITRF2014 Helmert at 2010.0 and EGM96 at the same point; positions agree within 3 mm.
+
+  The routes groundcontrol uses for NAVD88 control into NAD83(2011), ITRF2014, WGS 84 (G1674)
+  and ITRF2014 + EGM2008 (`cop30`) targets state 0.015 to 0.148 m, or no accuracy for a
+  projection into NAD83(2011) UTM + NAVD88 (`3dep`), and give no warning.
 - **`compare_frames(a, b, epoch_a=, epoch_b=)` / `assert_same_frame(...)`** are the one definition
   of "same frame" for every consumer (the sampler here, geocalval's lattice gate, application
   guards): horizontal 2D equality, datum-blind grid identity (`grid_signature`), WGS 84 ensemble vs
@@ -173,8 +188,9 @@ Transformer.from_crs(CRS("EPSG:6318+5703"), target, always_xy=True,
 
 (verified end-to-end incl. GEOID18 + per-point epoch; epoch sensitivity ≈ 1.4 cm/yr horizontal,
 consistent with NA plate motion). Directives: `target_crs` accepts an EPSG string, a WKT2 file, or
-a `pyproj.CRS`; `crs.py` ships a `utm_3d(frame_crs, zone)` helper built this way instead of static
-WKT files; the constructed WKT2 is exported into output metadata for provenance.
+a `pyproj.CRS`; `geodesy.build_utm_realization_3d(utm_epsg, base_epsg, base_name)` and its
+wrappers (`build_utm_g2139_3d`, `build_utm_itrf2014_3d`, ...) build targets this way instead of
+static WKT files; the constructed WKT2 is exported into output metadata for provenance.
 
 ## 5. Heights: never `to_crs` — one explicit 3D/4D transformer
 
@@ -263,10 +279,11 @@ get the sidecar only (+ a `# provenance:` header comment in CSV).
 `"ngs:EPSG6318+5703:t01"`; chains get composite ids `"t02+t01"`, ordered) joins each row to its
 `transforms[]` entry. The **audit invariant**: `native_x/y/h + native_crs + coord_epoch + transform_id`
 + the recorded pipeline + pinned grids reproduce every coordinate exactly via
-`Transformer.from_pipeline(pipeline).transform(...)`. `crs.replay(gdf, provenance)` asserts this
-in tests — the round-trip *is* the audit test.
+`Transformer.from_pipeline(pipeline).transform(...)`. A `crs.replay(gdf, provenance)` helper that
+asserts this in tests is not implemented (v0.4.1).
 
-**7.4 `crs.explain()` — inspect before running.** `explain(source_crs, target_crs, aoi=None,
+**7.4 `crs.explain()` — inspect before running.** *Design only: v0.4.1 has no `crs.explain()`,
+no `ExplainResult` or `TransformRecord`, and no `--explain` option.* `explain(source_crs, target_crs, aoi=None,
 epoch=None)` builds the `TransformerGroup` (never transforms) and prints projinfo-style: all
 candidates ranked with description + accuracy + instantiability; the selected `[0]` with its full
 pipeline; every grid with availability/url/local path; `unavailable_operations` with the download

@@ -201,3 +201,56 @@ def test_navd88_offset_fail_loud_without_grid(monkeypatch):
     with pytest.raises((RuntimeError, pyproj.exceptions.ProjError)):
         _g.navd88_offset(-115.1, 36.1)
     assert captured.get("allow_ballpark") is False
+
+
+# ---------------------------------------------------------------------------
+# --vdatum reachability: a vertical CRS is refused where PROJ cannot relate
+# it to ellipsoidal heights over the product (needs proj.db only: an
+# operation whose grids are downloadable counts)
+# ---------------------------------------------------------------------------
+
+def _utm_on(base_epsg, base_name, utm_epsg, vertical):
+    from pyproj.crs import CompoundCRS
+
+    from groundcontrol.geodesy import build_utm_realization_3d
+    h = build_utm_realization_3d(utm_epsg, base_epsg, base_name).to_2d()
+    return CompoundCRS(name="t", components=[h, CRS.from_epsg(vertical)])
+
+
+def test_check_vertical_reachable_passes_navd88_in_conus_and_alaska():
+    from groundcontrol.geodesy import check_vertical_reachable
+    check_vertical_reachable(_utm_on(6318, "NAD83(2011)", 32611, 5703),
+                             (-115.2, 36.05, -115.1, 36.15))      # Las Vegas
+    check_vertical_reachable(_utm_on(6318, "NAD83(2011)", 32606, 5703),
+                             (-149.95, 61.17, -149.85, 61.27))    # Anchorage
+
+
+def test_check_vertical_reachable_names_the_local_datum():
+    from groundcontrol.geodesy import check_vertical_reachable
+    with pytest.raises(ValueError, match=r"EPSG:6641 \(PRVD02 height\)"):
+        check_vertical_reachable(_utm_on(6318, "NAD83(2011)", 32619, 5703),
+                                 (-66.15, 18.37, -66.05, 18.47),  # San Juan
+                                 label="--vdatum 3dep (EPSG:5703)")
+    with pytest.raises(ValueError, match=r"EPSG:6644 \(GUVD04 height\)"):
+        check_vertical_reachable(_utm_on(6325, "NAD83(MA11)", 32655, 5703),
+                                 (144.74, 13.42, 144.84, 13.52))  # Guam
+    # and the local datum itself passes
+    check_vertical_reachable(_utm_on(6318, "NAD83(2011)", 32619, 6641),
+                             (-66.15, 18.37, -66.05, 18.47))
+
+
+def test_check_vertical_reachable_hawaii_has_no_regional_datum():
+    from groundcontrol.geodesy import check_vertical_reachable, local_vertical_crs
+    aoi = (-155.14, 19.67, -155.04, 19.77)                        # Hilo
+    with pytest.raises(ValueError, match="no regional vertical CRS.*--target-crs"):
+        check_vertical_reachable(_utm_on(6322, "NAD83(PA11)", 32605, 5703), aoi)
+    # global geoid models (EGM96, EGM2008) are not offered as local datums,
+    # but they are usable targets
+    assert local_vertical_crs("EPSG:6322", aoi) == []
+    check_vertical_reachable(_utm_on(6322, "NAD83(PA11)", 32605, 3855), aoi)
+
+
+def test_check_vertical_reachable_ignores_ellipsoidal_targets():
+    from groundcontrol.geodesy import build_utm_realization_3d, check_vertical_reachable
+    check_vertical_reachable(build_utm_realization_3d(32605, 6322, "NAD83(PA11)"),
+                             (-155.14, 19.67, -155.04, 19.77))

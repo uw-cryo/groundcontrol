@@ -122,16 +122,32 @@ def _parse_recovered(s: pd.Series) -> pd.Series:
     return out
 
 
-def _vert_crs(vert_datum: pd.Series) -> pd.Series:
-    """Honest per-row vertical CRS from the NGS ``vertDatum`` string.
+#: NGS ``vertDatum`` strings (upper case, spaces removed) -> EPSG vertical
+#: CRS (meters). The territory datums are the ones NGS publishes on their
+#: datasheets (PRVD02 in Puerto Rico, GUVD04 and GUVD63 on Guam, NMVD03 on
+#: Saipan, ...). LMSL (local mean sea level) has no EPSG vertical CRS and
+#: stays NA.
+NGS_VERTICAL_DATUMS = {
+    "NAVD88": "EPSG:5703",
+    "NGVD29": "EPSG:7968",
+    "PRVD02": "EPSG:6641",
+    "VIVD09": "EPSG:6642",
+    "GUVD04": "EPSG:6644",
+    "GUVD63": "EPSG:6639",
+    "NMVD03": "EPSG:6640",
+    "ASVD02": "EPSG:6643",
+}
 
-    NAVD 88 -> EPSG:5703; NGVD 29 -> EPSG:7968 (m); blank/unknown -> NA (never
-    assumed — downstream vertical reconciliation must refuse NA, not guess).
+
+def _vert_crs(vert_datum: pd.Series) -> pd.Series:
+    """Honest per-row vertical CRS from the NGS ``vertDatum`` string
+    (:data:`NGS_VERTICAL_DATUMS`); blank/unknown -> NA (never assumed —
+    downstream vertical reconciliation must refuse NA, not guess).
     """
     s = vert_datum.astype("string").str.upper().str.replace(" ", "", regex=False)
     out = pd.Series(pd.NA, index=vert_datum.index, dtype="string")
-    out[s.str.contains("NAVD88", na=False)] = "EPSG:5703"
-    out[s.str.contains("NGVD29", na=False)] = "EPSG:7968"
+    for name, code in NGS_VERTICAL_DATUMS.items():
+        out[s.str.contains(name, na=False, regex=False)] = code
     return out
 
 
@@ -204,6 +220,18 @@ def parse_nde(records: list[dict]) -> gpd.GeoDataFrame:
         frame_epoch = frame_epoch[keep].reset_index(drop=True)
         h_crs = h_crs[keep].reset_index(drop=True)
     mdt = _parse_recovered(df.get("lastRecovered", pd.Series(index=df.index)))
+    v_crs = _vert_crs(df.get("vertDatum", pd.Series(index=df.index)))
+    # the native frame is the mark's own horizontal + its own published
+    # vertical. A height on an unknown datum (LMSL, blank) has no native
+    # frame and lands nowhere, as in faa.py. Every row used to be labelled
+    # +5703, so transform_control re-targeted PRVD02, VIVD09 and LMSL
+    # heights as if they were NAVD88.
+    native_crs = (h_crs + "+" + v_crs.str.replace("EPSG:", "", regex=False))
+    native_crs = native_crs.astype("string")
+    no_native = native_crs.isna().to_numpy(dtype=bool)
+    nat_x, nat_y, nat_h = (s.astype("float64").copy() for s in (lon, lat, ortho))
+    for s in (nat_x, nat_y, nat_h):
+        s[no_native] = np.nan
     consumed = {"pid", "lat", "lon", "orthoHt", "lastRecovered"}
     extras = [c for c in df.columns if c not in consumed]
     out = gpd.GeoDataFrame(
@@ -220,7 +248,7 @@ def parse_nde(records: list[dict]) -> gpd.GeoDataFrame:
             "height": ortho,
             "height_datum": df.get("vertDatum", pd.Series(index=df.index)).astype("string"),
             "horizontal_crs": h_crs,
-            "vertical_crs": _vert_crs(df.get("vertDatum", pd.Series(index=df.index))),
+            "vertical_crs": v_crs,
             "ref_frame": ref_frame,
             "frame_epoch": frame_epoch,
             "coord_epoch": _num(df, "epoch").fillna(frame_epoch),
@@ -234,8 +262,8 @@ def parse_nde(records: list[dict]) -> gpd.GeoDataFrame:
             # vertSource/order semantics, pending D3 adjudication.
             # See docs/accuracy_conventions.md (WIP). TODO(D3)
             "acc_h": _num(df, "netAccHz") / 100.0,
-            "native_x": lon, "native_y": lat, "native_h": ortho,
-            "native_crs": (h_crs + "+5703").astype("string"),
+            "native_x": nat_x, "native_y": nat_y, "native_h": nat_h,
+            "native_crs": native_crs,
             "raw": pd.Series([json.dumps({k: str(df.iloc[i][k]) for k in extras})
                               for i in range(len(df))], dtype="string", index=df.index),
         },

@@ -1306,7 +1306,7 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     pixels with a nonzero weight do not determine a plane (fewer than three of
     them, or all in one line; the default Horn weights give the center pixel
     weight 0) returns NaN. This function fits partial windows;
-    :func:`sample_gradient` applies its full-window rule on top of it.
+    :func:`sample_gradient` applies its ``min_valid_fraction`` rule on top of it.
     """
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
@@ -1537,7 +1537,8 @@ def _gradient_size(length, k):
 
 
 def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "true",
-                    block: int = 4096, check_crs: bool = True, declared_crs=None) -> dict:
+                    min_valid_fraction: float = 1.0, block: int = 4096,
+                    check_crs: bool = True, declared_crs=None) -> dict:
     """Terrain gradient, slope and aspect at each point, over a window of a stated size.
 
     For each point the gradient is that of the plane fitted, with Horn's
@@ -1558,9 +1559,18 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     in a grid whose scale factor is within 0.2 % of 1. The smallest window is
     3 x 3.
 
-    The gradient is NaN unless every pixel of the window is valid. Nodata and
-    pixels beyond the raster's edge are invalid. A point outside the raster
-    gets NaN, ``count`` 0, ``kx = ky = 0``, and NaN window extents.
+    By default the gradient is NaN unless every pixel of the window is valid.
+    Nodata and pixels beyond the raster's edge are invalid. A point outside the
+    raster gets NaN, ``count`` 0, ``kx = ky = 0``, and NaN window extents.
+
+    ``min_valid_fraction`` in [0, 1] is the share of the window's pixels that
+    must be valid; the default 1.0 is the full-window rule. Below 1, a window
+    with missing pixels is fitted on the pixels present: the plane's three
+    parameters are solved together, so the result is still exact on a plane,
+    but on real terrain it is the gradient of the valid part of the window,
+    which is no longer centered on the point. The gradient stays NaN where the
+    valid pixels do not determine a plane. ``valid_fraction`` is returned, so a
+    caller can see which gradients came from a partial window.
 
     ``frame="true"`` (the default) needs the raster's CRS. It returns the
     gradient on the ground, per meter toward true east and true north.
@@ -1585,7 +1595,8 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
       gradient as meter rasters. On a grid with a scale factor or a meridian convergence the true
       and grid values differ: the aspects by the convergence, the slopes by
       the scale factor.
-    - ``count``: the valid pixels in the window.
+    - ``count``, ``valid_fraction``: the valid pixels in the window, and their
+      share of its ``(2 ky + 1) (2 kx + 1)`` pixels.
     - ``kx``, ``ky``: the half-widths used.
     - ``window_x``, ``window_y``: the ground extent in meters of the pixels
       used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are always returned,
@@ -1603,8 +1614,12 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     """
     x, y = _xy_arrays(x, y)
     length, k = _gradient_size(length, k)
+    mvf = float(min_valid_fraction)
+    if not 0.0 <= mvf <= 1.0:
+        raise ValueError(f"min_valid_fraction must be in [0, 1], got {min_valid_fraction!r}")
     grid = _open_checked(r, points_crs, check_crs, declared_crs)
     n = x.size
+    vfo = np.zeros(n)
     gxo = np.full(n, np.nan)
     gyo = np.full(n, np.nan)
     count = np.zeros(n, dtype="int64")
@@ -1655,10 +1670,13 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
             sel = pin[(kx[pin] == kxv) & (ky[pin] == kyv)]
             for idx, Z in _gather(grid, row, col, sel, kxv, kyv, block):
                 g_x, g_y, c = window_gradient(Z, grid.a, grid.e)
-                full = c == Z.shape[1] * Z.shape[2]
-                gxo[idx] = np.where(full, g_x, np.nan)
-                gyo[idx] = np.where(full, g_y, np.nan)
+                npx = Z.shape[1] * Z.shape[2]
+                # a count test, so the default keeps exactly the full windows
+                keep = c >= int(np.ceil(mvf * npx - 1e-9))
+                gxo[idx] = np.where(keep, g_x, np.nan)
+                gyo[idx] = np.where(keep, g_y, np.nan)
                 count[idx] = c
+                vfo[idx] = c / npx
     finally:
         grid.close()
     out = {"dzdx": gxo, "dzdy": gyo}
@@ -1680,6 +1698,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         out["dzde"], out["dzdn"] = ge, gn
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count
+    out["valid_fraction"] = vfo
     out["kx"] = kx
     out["ky"] = ky
     out["window_x"] = wx

@@ -632,9 +632,8 @@ def dz_residual_sheets(sampled, products, outdir, site_name, *, rgb=None,
     subsets PLUS the NGS monuments that never get full sheets — the
     ``n_each`` LARGEST and the ``n_each`` SMALLEST |dz| points, each set
     on its OWN page ("Largest vertical residual" / "Smallest vertical
-    residual"; owner: a mixed page does not review). Rendered only when
-    the subset has residuals beyond the ``error_report`` 3*NMAD gate (a
-    clean source needs no page).
+    residual"; owner: a mixed page does not review). Rendered whenever
+    the subset has any point.
 
     Each page is TIER-MAJOR (:func:`_residual_sheet`): rows are control
     points, and the tiers are two SUPERCOLUMNS — every layer at 120 m,
@@ -1636,6 +1635,26 @@ def _caveat_lines(existing, text=None):
                          subsequent_indent="  ")
 
 
+#: advance width of the monospace face (DejaVu Sans Mono) in em
+_MONO_ADVANCE_EM = 0.602
+
+
+def _text_block_x0(ax, lines, fontsize, max_left=0.22):
+    """Axes-fraction x for a left-aligned monospace text block under a
+    histogram column. 0 while the widest line fits the axes; when it is
+    wider, the block slides LEFT into the free band beside the colorbar so
+    its right edge stays on the axes' right edge (owner 2026-12-03: the
+    robust-RMSE column made the stats table 9 characters wider, and under
+    bbox_inches="tight" an overhang on the right widens the whole figure).
+    The slide is capped at ``max_left`` of the axes width; beyond that the
+    block overhangs on the right as before."""
+    if not lines:
+        return 0.0
+    width_in = ax.get_position().width * ax.figure.get_figwidth()
+    block_in = max(len(t) for t in lines) * _MONO_ADVANCE_EM * fontsize / 72.0
+    return -min(max(block_in / width_in - 1.0, 0.0), max_left)
+
+
 #: contact-sheet subset display names — titles say what the subset IS,
 #: not the internal tag (owner 2026-08-31 title sweep); unknown tags
 #: (sandbox callers) fall back to the tag itself.
@@ -2511,9 +2530,13 @@ def stats_table(entries, flagged=frozenset()):
     ``[(label, values, color), ...]``; returns monospace-aligned
     ``[(text, color, bold), ...]`` — one gray header naming statistic +
     unit, one class-colored row per segment, n FIRST then the robust
-    pair then the ASPRS Ed.2 parametric set (error_report's 3*NMAD
-    gate). Two decimals: the transform budget is cm-scale, mm digits
-    were noise. Render these with a MONOSPACE font."""
+    set (median, NMAD, robust RMSE = sqrt(median^2 + NMAD^2)) then the
+    ASPRS Ed.2 parametric set, all in meters (the unit is printed once,
+    at the left of the header). Both sets use ALL finite values (owner
+    2026-12-03: no gated parametric statistics); ``flag`` counts the
+    values beyond 3*NMAD of the median, which are NOT removed. The last
+    line defines ``rRMSE`` and ``flag``. Two decimals: the transform budget
+    is cm-scale, mm digits were noise. Render these with a MONOSPACE font."""
     from .accuracy import error_report
 
     def f(v, sign=False):
@@ -2547,18 +2570,36 @@ def stats_table(entries, flagged=frozenset()):
     # label column sized to the WIDEST resolved label (owner 2026-08-30:
     # fixed 20 read as a gulf once NVA/VVA shortened to codes); 22 leaves
     # room for the dagger on a full-width base label
-    w = min(22, max((len(s) for _, s, _, _ in resolved), default=8))
-    out = defs + [(f"{'':{w}s}{'n':>5} {'med(m)':>7} {'NMAD(m)':>7} "
-                   f"{'mean(m)':>7} {'σ(m)':>6} {'RMSE(m)':>7} "
-                   f"{'LE90(m)':>7} {'out':>4}", _MUT, False)]
+    # never narrower than the 3 characters of the unit in the header
+    w = max(3, min(22, max((len(s) for _, s, _, _ in resolved), default=8)))
+    # the unit once, at the left of the header (owner 2026-12-03: not in
+    # every column). Each column is as wide as its widest formatted cell,
+    # never narrower than the minimum that holds +/-99.99 (median 7: it can
+    # carry a *), so a residual of 100 m or more widens its column in the
+    # header and every row instead of pushing one row out of line.
+    head = ["n", "med", "NMAD", "rRMSE", "mean", "σ", "RMSE", "LE90", "flag"]
+    floor = [5, 7, 6, 6, 6, 6, 6, 6, 4]
+    body = []
     for label, short, values, color in resolved:
         er = error_report(values)
-        med_cell = f(er['median'], True) + ("*" if label in flagged else "")
-        out.append((
-            f"{short[:w]:{w}s}{er['n']:>5d} {med_cell:>7} "
-            f"{f(er['nmad']):>7} {f(er['mean'], True):>7} "
-            f"{f(er['std']):>6} {f(er['rmse']):>7} {f(er['le90']):>7} "
-            f"{(er['n_outliers'] or ''):>4}", color, False))
+        body.append((short, color, [
+            str(er["n"]),
+            f(er["median"], True) + ("*" if label in flagged else ""),
+            f(er["nmad"]), f(er["rmse_robust"]), f(er["mean"], True),
+            f(er["std"]), f(er["rmse"]), f(er["le90"]),
+            str(er["n_flagged"] or "")]))
+    widths = [max([lo, len(h)] + [len(cells[i].strip()) for _s, _c, cells in body])
+              for i, (h, lo) in enumerate(zip(head, floor))]
+
+    def line(first, cells):
+        return f"{first[:w]:{w}s}" + " ".join(
+            f"{c.strip():>{n}}" for c, n in zip(cells, widths))
+
+    out = defs + [(line("(m)", head), _MUT, False)]
+    out += [(line(short, cells), color, False) for short, color, cells in body]
+    # the two package-specific columns, defined where the table is read
+    out.append(("rRMSE = sqrt(med² + NMAD²); flag = n beyond 3·NMAD of med, kept",
+                _MUT, False))
     return out
 
 
@@ -2570,7 +2611,7 @@ def _nmad(x):
 
 def _ngs_gate(v, mult):
     """NMAD outlier gate for the NGS histogram panel. Skipped when NMAD == 0
-    (>=50% identical, quantized residuals) — a floor would keep only the
+    (more than half identical, quantized residuals) — a floor would keep only the
     majority value and annotate fake-perfect stats; mirrors
     accuracy.error_report."""
     from .accuracy import robust_mask  # the one gate; no second implementation
@@ -2875,8 +2916,9 @@ def validation_dz_figures(sampled, aoi, outdir, site_name, *, products=("DSM", "
                 txt_lines.append((_bl, _MUT, False))
         if txt_lines:
             step = min(0.10, 0.97 / len(txt_lines))
+            x0 = _text_block_x0(ax_t, [t[0] for t in txt_lines], 6.8)
             for i, (line, color, bold) in enumerate(txt_lines):
-                ax_t.text(0.0, 0.98 - step * i, line, transform=ax_t.transAxes,
+                ax_t.text(x0, 0.98 - step * i, line, transform=ax_t.transAxes,
                           fontsize=6.8, va="top", color=color,
                           family="monospace",
                           fontweight="bold" if bold else "normal")
@@ -3438,8 +3480,9 @@ def family_dz_figures(sampled, aoi, outdir, site_name, *, products=("DSM", "DTM"
                     "height, not a product error; VVA validates the DTM"))
             if fam_lines:
                 step = min(0.13, 0.96 / len(fam_lines))
+                x0 = _text_block_x0(axt, [t[0] for t in fam_lines], 6.8)
                 for i, (line, color) in enumerate(fam_lines):
-                    axt.text(0.0, 0.98 - step * i, line,
+                    axt.text(x0, 0.98 - step * i, line,
                              transform=axt.transAxes, fontsize=6.8,
                              va="top", color=color, family="monospace")
             axh.tick_params(labelsize=8, colors=_MUT)

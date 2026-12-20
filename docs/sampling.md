@@ -271,8 +271,11 @@ These changes apply to every mode.
   share of valid pixels. The plane is then fitted on the pixels present. Its three parameters
   are solved together, so the result stays exact on a plane. On real terrain the result is
   the gradient of the valid part of the window, which is no longer centered on the point.
-  Use `valid_fraction` to tell those gradients apart. `window_gradient` is the same fit for a
-  caller that holds the windows as arrays.
+  Use `valid_fraction` to tell those gradients apart. The point's own pixel has weight 0 in
+  the fit, so a point on a void pixel can get a gradient from its neighbors. No minimum count
+  applies: at 0, three valid pixels that are not in one line give a gradient, and it is as
+  noisy as those pixels. `window_gradient` is the same fit for a caller that holds the
+  windows as arrays.
 - **Returned.** `dzdx` and `dzdy` along the grid axes, in height units per CRS unit.
   `slope_grid` and `aspect_grid` from them, with the CRS linear unit and the height unit
   converted to meters; they are left out on a geographic raster. With `frame="true"`, also

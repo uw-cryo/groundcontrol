@@ -1570,7 +1570,11 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     but on real terrain it is the gradient of the valid part of the window,
     which is no longer centered on the point. The gradient stays NaN where the
     valid pixels do not determine a plane. ``valid_fraction`` is returned, so a
-    caller can see which gradients came from a partial window.
+    caller can see which gradients came from a partial window. Two things
+    follow from the fit. The point's own pixel has weight 0, so below 1 a
+    point on a void pixel can get a gradient from its neighbors. And there is
+    no minimum count: at 0, three valid pixels that are not in one line are
+    enough, and a gradient from so few pixels is as noisy as they are.
 
     ``frame="true"`` (the default) needs the raster's CRS. It returns the
     gradient on the ground, per meter toward true east and true north.

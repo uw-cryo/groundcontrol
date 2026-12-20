@@ -180,11 +180,11 @@ def test_window_gradient_is_nan_when_the_pixels_do_not_fix_a_plane():
 
 def test_sample_gradient_on_a_plane_north_up_south_up_and_in_memory(tmp_path):
     x, y = _rand_points(200, -3, 83, seed=2)
-    a = sample_gradient(_plane_tif(tmp_path), x, y, points_crs=UTM, k=4, true_north=False)
+    a = sample_gradient(_plane_tif(tmp_path), x, y, points_crs=UTM, k=4, frame="grid")
     b = sample_gradient(_plane_tif(tmp_path, south_up=True, name="south.tif"), x, y,
-                        points_crs=UTM, k=4, true_north=False)
+                        points_crs=UTM, k=4, frame="grid")
     c = sample_gradient(_mem(_plane_tif(tmp_path, name="p2.tif")), x, y, points_crs=UTM, k=4,
-                        true_north=False)
+                        frame="grid")
     inside = (x >= X0) & (x < X0 + 80) & (y > Y0) & (y <= Y0 + 80)
     assert inside.sum() > 150 and (~inside).sum() > 5
     for g in (a, b, c):
@@ -196,7 +196,7 @@ def test_sample_gradient_on_a_plane_north_up_south_up_and_in_memory(tmp_path):
         # the plane rises to the east and falls to the north: it faces west of north
         np.testing.assert_allclose(g["aspect_grid"][inside],
                                    np.degrees(np.arctan2(-GX, -GY)) % 360, atol=1e-9)
-        assert "dzde" not in g and g["k"] == 4
+        assert "dzde" not in g and "slope_true" not in g and g["k"] == 4
     np.testing.assert_array_equal(a["dzdx"], c["dzdx"])
     np.testing.assert_array_equal(a["count"], c["count"])
     # a window that crosses the raster's edge is fitted from what is inside
@@ -207,11 +207,11 @@ def test_sample_gradient_on_a_plane_north_up_south_up_and_in_memory(tmp_path):
 def test_aspect_is_the_downhill_direction(tmp_path):
     x, y = _centers(20, 1.0)
     tif = _write(tmp_path / "east.tif", 1500.0 - 0.5 * (x - X0), Affine(1, 0, X0, 0, -1, Y0 + 20))
-    g = sample_gradient(tif, [X0 + 10.3], [Y0 + 9.6], points_crs=UTM, k=1, true_north=False)
+    g = sample_gradient(tif, [X0 + 10.3], [Y0 + 9.6], points_crs=UTM, k=1, frame="grid")
     assert g["aspect_grid"][0] == pytest.approx(90.0)       # drops toward the east
     assert g["slope_grid"][0] == pytest.approx(np.degrees(np.arctan(0.5)))
     flat = _write(tmp_path / "flat.tif", np.full((20, 20), 7.0), Affine(1, 0, X0, 0, -1, Y0 + 20))
-    f = sample_gradient(flat, [X0 + 10.3], [Y0 + 9.6], points_crs=UTM, k=1, true_north=False)
+    f = sample_gradient(flat, [X0 + 10.3], [Y0 + 9.6], points_crs=UTM, k=1, frame="grid")
     assert f["slope_grid"][0] == 0 and np.isnan(f["aspect_grid"][0])
 
 
@@ -219,8 +219,8 @@ def test_sample_gradient_length_sets_k_and_tiling_changes_nothing(tmp_path):
     holes = (slice(30, 36), slice(40, 47))
     tif = _plane_tif(tmp_path, holes=holes)
     x, y = _rand_points(300, 0, 80, seed=4)
-    a = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, true_north=False)
-    b = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, true_north=False, block=16)
+    a = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, frame="grid")
+    b = sample_gradient(tif, x, y, points_crs=UTM, length=10.0, frame="grid", block=16)
     assert a["k"] == 5
     for key in ("dzdx", "dzdy", "count"):
         np.testing.assert_array_equal(a[key], b[key])
@@ -229,7 +229,7 @@ def test_sample_gradient_length_sets_k_and_tiling_changes_nothing(tmp_path):
     np.testing.assert_allclose(a["dzdx"][near], GX, rtol=0, atol=1e-10)
     for bad in ({}, {"length": 10.0, "k": 2}, {"k": 0}, {"length": -1.0}):
         with pytest.raises(ValueError):
-            sample_gradient(tif, x, y, points_crs=UTM, true_north=False, **bad)
+            sample_gradient(tif, x, y, points_crs=UTM, frame="grid", **bad)
 
 
 def test_true_north_gradient_matches_the_crs_functions(tmp_path):
@@ -260,15 +260,23 @@ def test_true_north_gradient_needs_a_crs_it_can_use(tmp_path):
     x, y = _centers(20, 1.0)
     nocrs = _write(tmp_path / "nocrs.tif", _plane(x, y), Affine(1, 0, X0, 0, -1, Y0 + 20), crs=None)
     px, py = [X0 + 10.2], [Y0 + 10.3]
-    with pytest.raises(ValueError, match="declares none; use true_north=False"):
+    with pytest.raises(ValueError, match="declares none; use frame='grid'"):
         sample_gradient(nocrs, px, py, points_crs=UTM, k=1, check_crs=False)
-    g = sample_gradient(nocrs, px, py, points_crs=UTM, k=1, check_crs=False, true_north=False)
+    g = sample_gradient(nocrs, px, py, points_crs=UTM, k=1, check_crs=False, frame="grid")
     np.testing.assert_allclose(g["dzdx"], GX, rtol=1e-9)
+    # no CRS: the slope is taken from the gradient as it is
+    assert g["slope_grid"][0] == pytest.approx(np.degrees(np.arctan(np.hypot(GX, GY))))
     paris = "EPSG:27572"                                   # NTF (Paris) / Lambert zone II
     ptif = _write(tmp_path / "paris.tif", _plane(x, y), Affine(1, 0, X0, 0, -1, Y0 + 20), crs=paris)
     with pytest.raises(NotImplementedError, match="Greenwich") as err:
         sample_gradient(ptif, px, py, points_crs=paris, k=1)
-    assert "frame=" not in str(err.value) and "true_north=False" in str(err.value)
+    assert "true_north" not in str(err.value) and "frame='grid'" in str(err.value)
+    with pytest.raises(ValueError, match="frame must be one of"):
+        sample_gradient(ptif, px, py, points_crs=paris, k=1, frame="north")
+    geo = _write(tmp_path / "geo.tif", _plane(x, y), Affine(1e-5, 0, -117, 0, -1e-5, 36),
+                 crs="EPSG:4326")
+    with pytest.raises(ValueError, match="frame='grid' is not defined on a geographic"):
+        sample_gradient(geo, [-116.99995], [35.99995], points_crs="EPSG:4326", k=1, frame="grid")
 
 
 def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
@@ -280,8 +288,8 @@ def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
     mem = rioxarray.open_rasterio(tif).squeeze("band", drop=True).load() * 1.0
     gx, gy = np.meshgrid(x0 + a * np.arange(3, n - 3), y0 - a * np.arange(3, n - 3))
     x, y = gx.ravel(), gy.ravel()                          # every point on a pixel corner
-    a_ = sample_gradient(tif, x, y, points_crs=UTM, k=2, true_north=False)
-    b_ = sample_gradient(mem, x, y, points_crs=UTM, k=2, true_north=False)
+    a_ = sample_gradient(tif, x, y, points_crs=UTM, k=2, frame="grid")
+    b_ = sample_gradient(mem, x, y, points_crs=UTM, k=2, frame="grid")
     np.testing.assert_array_equal(a_["dzdx"], b_["dzdx"])
     np.testing.assert_array_equal(a_["count"], b_["count"])
 
@@ -320,7 +328,7 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     x, y = r["x"], r["y"]
     v = sample_points(tif, x, y, points_crs=UTM, method="nearest")["value"]
     np.testing.assert_array_equal(v, r["value"])                       # NaN for NaN too
-    g = sample_gradient(tif, x, y, points_crs=UTM, length=40.0, true_north=False)
+    g = sample_gradient(tif, x, y, points_crs=UTM, length=40.0, frame="grid")
     assert g["k"] == k
     full = g["count"] == (2 * k + 1) ** 2
     has = np.isfinite(r["slope"])
@@ -335,3 +343,61 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     assert part.sum() >= 7
     assert np.abs(g["slope_grid"][part] - r["slope"][part]).min() > 15
     assert g["slope_grid"][part].max() < 30
+
+
+# ---------------------------------------------------------------------------
+# true east and north against an independent oracle
+# ---------------------------------------------------------------------------
+
+from _sampling_helpers import enu_plane  # noqa: E402
+
+B_E, C_N = 0.21, -0.13          # the oracle plane: dz/d(true east), dz/d(true north)
+
+#: (name, CRS, lon, lat): a UTM raster 2.5 degrees off its central meridian, and a
+#: polar stereographic raster at 85 N, 25 degrees off its central meridian
+METER_GRIDS = [("utm", "EPSG:32611", -114.5, 36.1), ("polar", "EPSG:3413", -20.0, 85.0)]
+
+
+def _center_points(xm, ym, px):
+    """The middle pixel's center and points inside that pixel, within 0.2 m of it.
+    Local east at a point ``d`` from the tangent point turns by about
+    ``d tan(lat) / R`` against the tangent plane's east: 3.6e-7 at 0.2 m and 85 N."""
+    d = min(0.4 * abs(px), 0.2)
+    return xm + np.array([0.0, d, -d, 0.3 * d]), ym + np.array([0.0, -d, d, 0.7 * d])
+
+
+@pytest.mark.parametrize("name,crs,lon,lat", METER_GRIDS)
+@pytest.mark.parametrize("px", [0.5, 1.0, 3.0, 10.0, 30.0, 90.0])
+@pytest.mark.parametrize("length", [10.0, 20.0, 40.0, 100.0])
+def test_true_gradient_is_the_planes_on_meter_grids(tmp_path, name, crs, lon, lat, px, length):
+    """Test 15 on meter rasters. The surface is a plane in PROJ's topocentric
+    east and north about the middle pixel; dzde and dzdn are its coefficients.
+    The tolerance 1e-6 covers the curvature of the grid over the window and the
+    change of the local map within 0.2 m of the middle pixel's center."""
+    n = int(2 * np.ceil(length / px / 2) + 9)
+    tif, xm, ym, _ = enu_plane(tmp_path / "p.tif", crs, lon, lat, px, px, n, n, B_E, C_N)
+    x, y = _center_points(xm, ym, px)
+    g = sample_gradient(tif, x, y, points_crs=crs, length=length)
+    np.testing.assert_allclose(g["dzde"], B_E, rtol=1e-6)
+    np.testing.assert_allclose(g["dzdn"], C_N, rtol=1e-6)
+    np.testing.assert_allclose(g["slope_true"], np.degrees(np.arctan(np.hypot(B_E, C_N))),
+                               rtol=1e-6)
+    np.testing.assert_allclose(g["aspect_true"], np.degrees(np.arctan2(-B_E, -C_N)) % 360,
+                               atol=1e-4)
+
+
+@pytest.mark.parametrize("name,crs,lon,lat", METER_GRIDS)
+def test_south_up_and_west_left_give_the_north_up_gradient(tmp_path, name, crs, lon, lat):
+    """Test 20, gradient part: the same plane on a north-up, a south-up and a
+    west-left (negative x step) raster gives the same true-north gradient."""
+    out = []
+    for flips in ({}, {"south_up": True}, {"west_left": True},
+                  {"south_up": True, "west_left": True}):
+        tif, xm, ym, _ = enu_plane(tmp_path / f"p{len(out)}.tif", crs, lon, lat, 2.0, 2.0, 41, 41,
+                                   B_E, C_N, **flips)
+        x, y = _center_points(xm, ym, 2.0)
+        out.append(sample_gradient(tif, x, y, points_crs=crs, k=5))
+    for g in out[1:]:
+        for key in ("dzde", "dzdn", "slope_true", "aspect_true", "slope_grid", "aspect_grid"):
+            np.testing.assert_allclose(g[key], out[0][key], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(out[0]["dzde"], B_E, rtol=1e-6)

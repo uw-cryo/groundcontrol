@@ -808,19 +808,44 @@ def _slope_aspect(g_east, g_north):
     return slope, aspect
 
 
+_FRAMES = ("true", "grid")
+
+
+def _crs_kind(crs) -> str:
+    """'none', 'projected' or 'geographic' for the raster's horizontal CRS."""
+    if crs is None:
+        return "none"
+    h = horizontal_2d(crs)
+    if h.is_geographic:
+        return "geographic"
+    if h.is_projected:
+        return "projected"
+    raise ValueError(f"the raster's CRS {h.name!r} is neither projected nor geographic")
+
+
+def _check_frame(frame, crs) -> str:
+    """Validate ``frame`` against the raster's CRS; return the CRS kind."""
+    if frame not in _FRAMES:
+        raise ValueError(f"frame must be one of {_FRAMES}, got {frame!r}")
+    kind = _crs_kind(crs)
+    if frame == "true" and kind == "none":
+        raise ValueError("frame='true' needs the raster's CRS, and this raster declares none; "
+                         "use frame='grid' for lengths and directions in raster units")
+    if frame == "grid" and kind == "geographic":
+        raise ValueError("frame='grid' is not defined on a geographic raster, whose axes are "
+                         "angles; use frame='true'")
+    return kind
+
+
 def _point_jacobian(crs, x, y):
     """The local map from true east/north meters to grid units at each point
     (:func:`groundcontrol.crs.grid_jacobian`, on the ellipsoid), NaN where the
     point is not finite."""
-    if crs is None:
-        raise ValueError("true-north gradients need the raster's CRS, and this raster "
-                         "declares none; use true_north=False")
     hcrs = horizontal_2d(crs)
     geod = hcrs.geodetic_crs
     if geod is None or geod.prime_meridian.longitude != 0:
         raise NotImplementedError(
-            f"true-north gradients need a Greenwich-based projected CRS, got "
-            f"{hcrs.name!r}; use true_north=False")
+            f"frame='true' needs a Greenwich-based CRS, got {hcrs.name!r}; use frame='grid'")
     A = np.full(x.shape + (2, 2), np.nan)
     ok = np.isfinite(x) & np.isfinite(y)
     if ok.any():
@@ -828,6 +853,18 @@ def _point_jacobian(crs, x, y):
             x[ok], y[ok])
         A[ok] = grid_jacobian(hcrs, lon, lat)
     return A
+
+
+def _height_factor(crs) -> float:
+    """Meters per unit of the raster's heights (:func:`groundcontrol.assess.height_unit_factor`).
+    A CRS with no height axis is taken as meters, and that is logged."""
+    from groundcontrol.assess import height_unit_factor
+
+    if crs is None or not any(a.direction.lower() in ("up", "down")
+                              for a in pyproj.CRS.from_user_input(crs).axis_info):
+        logger.info("sample_gradient: the raster's CRS has no height axis; heights are taken "
+                    "as meters")
+    return height_unit_factor(crs)
 
 
 def _gradient_k(grid: _Grid, length, k) -> int:
@@ -843,7 +880,7 @@ def _gradient_k(grid: _Grid, length, k) -> int:
     return max(1, int(round(length / pix / 2.0)))
 
 
-def sample_gradient(r, x, y, *, points_crs, length=None, k=None, true_north: bool = True,
+def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "true",
                     block: int = 4096, check_crs: bool = True, declared_crs=None) -> dict:
     """Terrain gradient, slope and aspect at each point, over a window of a stated size.
 
@@ -861,21 +898,27 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, true_north: boo
     windows keeps ``count == (2k+1)**2``. A point outside the raster gets NaN
     and ``count`` 0.
 
+    ``frame="true"`` (the default) returns the gradient on the ground, per
+    meter east and north, and needs the raster's CRS. ``frame="grid"`` returns
+    only the grid components.
+
     Returns a dict of arrays, one value per point:
 
-    - ``dzdx``, ``dzdy``: the gradient along the grid's +x and +y, z units per
-      CRS unit.
+    - ``dzdx``, ``dzdy``: the gradient along the grid's +x and +y, in height
+      units per CRS unit.
     - ``slope_grid``, ``aspect_grid``: slope (deg) and aspect (deg clockwise
-      from GRID north) from that gradient. The aspect is the direction the
+      from GRID north) from that gradient, with the height unit and the CRS
+      linear unit both converted to meters. The aspect is the direction the
       slope faces, downhill, as ``gdaldem aspect`` reports it; NaN on flat
-      ground. Meaningful when z and the grid share a unit.
-    - ``dzde``, ``dzdn``, ``slope_true``, ``aspect_true`` (with
-      ``true_north=True``, the default): the same on the ground, per meter
-      east and north, the aspect from TRUE north, through
-      :func:`groundcontrol.crs.grid_to_enu_gradient`. On a grid with a scale
-      factor or a meridian convergence these differ from the grid values: the
-      aspects by the convergence, the slopes by the scale factor. Needs a
-      projected CRS; ``true_north=False`` skips them.
+      ground. On a raster with no CRS the gradient is used as it is, so the
+      heights and the grid are taken to share a unit.
+    - ``dzde``, ``dzdn``, ``slope_true``, ``aspect_true`` (``frame="true"``
+      only): the gradient toward true east and north in meters per meter, and
+      the slope and aspect from it, the aspect from TRUE north. The map from
+      the grid is :func:`groundcontrol.crs.grid_jacobian` at each point. On a
+      grid with a scale factor or a meridian convergence these differ from the
+      grid values: the aspects by the convergence, the slopes by the scale
+      factor.
     - ``count`` and ``k``.
 
     ``x``, ``y`` are 1-D arrays in ``points_crs`` (required, checked against
@@ -885,6 +928,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, true_north: boo
     da = _open_for_points(r, points_crs, check_crs, declared_crs)
     grid = _Grid(da)
     try:
+        kind = _check_frame(frame, grid.crs)
         k = _gradient_k(grid, length, k)
         row, col, _, _, inb = grid.index(x, y)
         gx = np.full(x.shape, np.nan)
@@ -895,16 +939,22 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, true_north: boo
     finally:
         grid.close()
     out = {"dzdx": gx, "dzdy": gy}
-    out["slope_grid"], out["aspect_grid"] = _slope_aspect(gx, gy)
-    if true_north:
+    hf = 1.0 if kind == "none" else _height_factor(
+        declared_crs if declared_crs is not None else grid.crs)
+    if kind != "geographic":
+        m_per_unit = (1.0 if kind == "none"
+                      else float(horizontal_2d(grid.crs).axis_info[0].unit_conversion_factor))
+        out["slope_grid"], out["aspect_grid"] = _slope_aspect(gx * hf / m_per_unit,
+                                                              gy * hf / m_per_unit)
+    if frame == "true":
         ge = np.full(x.shape, np.nan)
         gn = np.full(x.shape, np.nan)
         if inb.any():
             A = _point_jacobian(grid.crs, x[inb], y[inb])
             # a gradient maps with the transpose of the vector map (as
             # crs.grid_to_enu_gradient does): dz/d(east, north) = A^T (dz/dx, dz/dy)
-            ge[inb] = A[:, 0, 0] * gx[inb] + A[:, 1, 0] * gy[inb]
-            gn[inb] = A[:, 0, 1] * gx[inb] + A[:, 1, 1] * gy[inb]
+            ge[inb] = (A[:, 0, 0] * gx[inb] + A[:, 1, 0] * gy[inb]) * hf
+            gn[inb] = (A[:, 0, 1] * gx[inb] + A[:, 1, 1] * gy[inb]) * hf
         out["dzde"], out["dzdn"] = ge, gn
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count

@@ -2570,7 +2570,8 @@ def stats_table(entries, flagged=frozenset()):
     # label column sized to the WIDEST resolved label (owner 2026-08-30:
     # fixed 20 read as a gulf once NVA/VVA shortened to codes); 22 leaves
     # room for the dagger on a full-width base label
-    w = min(22, max((len(s) for _, s, _, _ in resolved), default=8))
+    # never narrower than the 3 characters of the unit in the header
+    w = max(3, min(22, max((len(s) for _, s, _, _ in resolved), default=8)))
     # the unit once, at the left of the header (owner 2026-12-03: not in
     # every column). Each column is as wide as its widest formatted cell,
     # never narrower than the minimum that holds +/-99.99 (median 7: it can

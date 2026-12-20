@@ -744,14 +744,18 @@ def test_stats_table_shows_robust_rmse_and_flag_count():
     assert len(wide[0][0]) == len(head)          # no column had to widen
     # a value too wide for its minimum cell widens that column in the header
     # and in every row; the columns of a second, small row still line up
-    big = stats_table([("NVA", dz + 1000.0, "k"), ("VVA", dz, "k")])
+    big = stats_table([("NVA", dz + 1000.0, "k"), ("VVA", dz[:-1], "k")])
     bhead, brow, small = (t for t, _c, _b in big[:-1])
     assert len(bhead) == len(brow) == len(small) > len(head)
     assert brow.split()[5] == f"{(dz + 1000.0).mean():+.2f}"
     # right-justified cells end at the same offsets in all three lines (the
-    # small row has no flag count, so it has one cell fewer)
+    # small row has no blunder, so its flag cell is empty: one cell fewer)
     ends = [[m.end() for m in re.finditer(r"\S+", t)] for t in (bhead, brow, small)]
     assert ends[0] == ends[1] and ends[2] == ends[0][:len(ends[2])]
+    assert len(ends[2]) == len(ends[0]) - 1
+    # a label shorter than the unit does not cut "(m)" out of the header
+    xhead, xrow, _note = (t for t, _c, _b in stats_table([("x", dz, "k")]))
+    assert xhead.startswith("(m)") and len(xhead) == len(xrow)
 
 
 FTUS = 0.30480060960121924   # meters per US survey foot

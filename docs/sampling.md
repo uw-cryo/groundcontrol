@@ -28,12 +28,11 @@ level, no decimated read, no resampling.
   coordinates has its grid rebuilt from its first and last pixel centers. Rebuilt edges are
   good to rounding only. On a pixel size that is not exactly representable, such as 0.3 m, a
   point exactly on a pixel edge can then fall on either side of the edge.
-- **Boundaries.** A radius and the bounds of a footprint are closed. The bounds carry a
-  slack of 1e-9 of the size of the radius or footprint. A pixel center exactly on the
-  boundary is then inside wherever the coordinates resolve that slack. Where the pixel is
-  small against the coordinate, such as a 0.05 m pixel at a UTM northing of 4,100,000 m,
-  the rounding of the coordinates is larger than the slack. A center exactly on the boundary
-  can then fall on either side, and radius mode and a circular footprint can differ there.
+- **Boundaries.** A radius is closed. The radius carries a slack of 1e-9 of its size. A
+  pixel center exactly on the circle is then inside wherever the coordinates resolve that
+  slack. Where the pixel is small against the coordinate, such as a 0.1 m pixel at a UTM
+  northing of 9,100,000 m, the rounding of the coordinates is larger than the slack. A
+  center exactly on the circle can then fall on either side.
 
 ## Point modes: `sample_raster`, `sample_points`
 
@@ -50,33 +49,6 @@ For `nearest`, a point exactly on a pixel edge belongs to the pixel that the ind
 names. That pixel is the one east of a vertical edge. For a horizontal edge the pixel is the
 one south of the edge in a north-up raster and the one north of the edge in a south-up
 raster. The answer does not depend on the other points in the call.
-
-## Footprints: `sample_footprint`
-
-Statistics over a rectangle or a circle centered on the point's own position.
-
-- **Membership.** A pixel belongs to the footprint when its center is inside or on the
-  boundary. Each such pixel counts once. Coverage of the pixel's area by the footprint is not
-  used as a weight.
-- **Rectangle.** `length` along `azimuth`, `width` across. **Circle.** `radius`.
-- **Frame.** `frame="true"` is the default. Lengths are then meters on the ground and the
-  azimuth is from true north. Each pixel-center offset is mapped to true east and north with
-  the grid's local map at the point, `crs.grid_jacobian`. That one step accounts for the scale
-  factor, the meridian convergence and a non-conformal grid. With `frame="grid"` lengths are
-  CRS units and the azimuth is from grid north. The result records which frame was used.
-- **Returned.** Mean, median, NMAD; `n` valid pixels; `n_nominal` pixel centers in the
-  footprint whether valid or not, beyond the raster's edge included; `fraction = n / n_nominal`.
-- **Nodata and edges.** Nodata pixels are left out and lower `fraction`. A footprint crossing
-  the raster's edge is clipped, and `fraction` shows it.
-- **Where the mean belongs.** The mean is an average over pixel centers. The centroid of
-  those centers is up to half a pixel from the point, and farther when pixels are missing.
-  `off_x` and `off_y` give that offset. On sloping ground the mean differs from the height at
-  the point by the gradient times the offset. Pass `gradient=(dzdx, dzdy)` to get
-  `mean_recentered`, which is the mean moved to the point along a plane with that gradient.
-  The plain `mean` is never altered.
-- **No defaults.** Length, width, azimuth and radius describe the measurement being compared,
-  such as a segment length, a beam width and a track direction. They are arguments. The
-  caller derives the azimuth from a ground track.
 
 ## Gradients, slope and aspect: `sample_gradient`, `window_gradient`
 
@@ -106,13 +78,10 @@ Statistics over a rectangle or a circle centered on the point's own position.
 
 The tests compare these functions with numbers from a private pipeline's sampler on a
 synthetic surface, at 300 points on a 1 m raster and 300 points on a 3 m raster. The two sets
-of rules agree in three cases, and there the results are identical to the last bit:
+of rules agree in two cases, and there the results are identical to the last bit:
 
 - the value of the containing pixel;
-- the slope on a window with every pixel valid;
-- a grid-frame rectangle mean that fits inside the slope window, moved to the point along the
-  gradient of the window.
+- the slope on a window with every pixel valid.
 
-This package differs from that sampler in three stated ways. It fits a plane where a window
-has missing pixels. It counts rectangle pixels that reach beyond the slope window. It returns
-a footprint mean without requiring the slope window to be complete.
+This package differs from that sampler in one stated way. It fits a plane where a window has
+missing pixels.

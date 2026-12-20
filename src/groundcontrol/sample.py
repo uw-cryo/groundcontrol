@@ -57,16 +57,16 @@ import rioxarray  # noqa: F401  (registers the .rio accessor on xarray objects)
 import xarray as xr
 from rasterio.windows import Window
 
-from groundcontrol.accuracy import NMAD_CONSTANT, med_nmad
+from groundcontrol.accuracy import med_nmad
 from groundcontrol.crs import (compare_frames, grid_jacobian, grid_signature, horizontal_2d,
                                vertical_kind)
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
 
-#: slack on the closed bounds of a footprint or a radius, as a fraction of its size:
-#: a pixel center exactly on the boundary is inside where the coordinates resolve the
-#: slack (not for a pixel that is small against the coordinate: see docs/sampling.md)
+#: slack on the closed bound of a radius, as a fraction of the radius: a pixel center
+#: exactly on the circle is inside where the coordinates resolve the slack (not for a
+#: pixel that is small against the coordinate: see docs/sampling.md)
 _BOUNDARY_TOL = 1e-9
 
 #: sampling method -> pixel halo added around each tile read (plan B11).
@@ -234,7 +234,7 @@ def _radius_stats(arr, xc, yc, xq, yq, radius):
     nmad = np.full(npt, np.nan, dtype="float64")
     cnt = np.zeros(npt, dtype="int64")
     mean = np.full(npt, np.nan, dtype="float64")
-    # closed, with the same slack as a footprint's bounds: 0.6 ** 2 is below
+    # closed, with a slack (_BOUNDARY_TOL): 0.6 ** 2 is below
     # 0.3 ** 2 + ... of the centers that sit exactly on the circle
     reach = radius * (1.0 + _BOUNDARY_TOL)        # for the bounding rows and columns too
     r2 = reach ** 2
@@ -626,17 +626,13 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
 
 
 # ---------------------------------------------------------------------------
-# footprint statistics and windowed gradients: fixed windows about the
+# windowed gradients: fixed windows about the
 # containing pixel, gathered for many points at once
 # ---------------------------------------------------------------------------
 
-#: frames a footprint's azimuth and lengths can be stated in (see sample_footprint)
-FOOTPRINT_FRAMES = ("true", "grid")
-
-#: memory a single stack of per-point windows may take before it is split; the
-#: footprint code holds about ten arrays of that size at once
+#: memory a single stack of per-point windows may take before it is split
 _WINDOW_BYTES = 24e6
-#: largest per-point window (pixels) a footprint or gradient may ask for
+#: largest per-point window (pixels) a gradient may ask for
 _MAX_WINDOW_PX = 1_000_000
 
 
@@ -663,7 +659,7 @@ class _Grid:
             da = da.transpose("y", "x")
             self.a, self.c, self.e, self.f = _array_geotransform(da)
             if self.a is None or self.e is None:
-                raise ValueError("a footprint or gradient needs the pixel size, and an in-memory "
+                raise ValueError("a gradient needs the pixel size, and an in-memory "
                                  "raster with a single row or column does not carry one")
             self.H, self.W = da.sizes["y"], da.sizes["x"]
             self.arr = _mask_nodata(da.values.astype("float64"), da.rio.nodata)
@@ -702,7 +698,7 @@ def _gather(grid: _Grid, row, col, inb, k: int, block: int):
     n = 2 * k + 1
     if n * n > _MAX_WINDOW_PX:
         raise ValueError(f"a {n} x {n} pixel window per point is over the {_MAX_WINDOW_PX} "
-                         "pixel limit; the footprint or gradient length is too large for "
+                         "pixel limit; the gradient length is too large for "
                          "this raster's pixel size")
     off = np.arange(-k, k + 1)
     step = max(1, int(_WINDOW_BYTES // (8 * n * n)))
@@ -817,13 +813,13 @@ def _point_jacobian(crs, x, y):
     (:func:`groundcontrol.crs.grid_jacobian`, on the ellipsoid), NaN where the
     point is not finite."""
     if crs is None:
-        raise ValueError("true-north footprints and gradients need the raster's CRS, and "
-                         "this raster declares none; use frame='grid' or true_north=False")
+        raise ValueError("true-north gradients need the raster's CRS, and this raster "
+                         "declares none; use true_north=False")
     hcrs = horizontal_2d(crs)
     geod = hcrs.geodetic_crs
     if geod is None or geod.prime_meridian.longitude != 0:
         raise NotImplementedError(
-            f"true-north footprints and gradients need a Greenwich-based projected CRS, got "
+            f"true-north gradients need a Greenwich-based projected CRS, got "
             f"{hcrs.name!r}; use frame='grid' or true_north=False")
     A = np.full(x.shape + (2, 2), np.nan)
     ok = np.isfinite(x) & np.isfinite(y)
@@ -832,14 +828,6 @@ def _point_jacobian(crs, x, y):
             x[ok], y[ok])
         A[ok] = grid_jacobian(hcrs, lon, lat)
     return A
-
-
-def _mat2_inverse(A):
-    det = A[..., 0, 0] * A[..., 1, 1] - A[..., 0, 1] * A[..., 1, 0]
-    out = np.empty_like(A)
-    out[..., 0, 0], out[..., 1, 1] = A[..., 1, 1] / det, A[..., 0, 0] / det
-    out[..., 0, 1], out[..., 1, 0] = -A[..., 0, 1] / det, -A[..., 1, 0] / det
-    return out
 
 
 def _gradient_k(grid: _Grid, length, k) -> int:
@@ -920,166 +908,5 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, true_north: boo
         out["dzde"], out["dzdn"] = ge, gn
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count
-    out["k"] = k
-    return out
-
-
-def _per_point(v, n, name):
-    v = np.asarray(v, dtype="float64")
-    if v.ndim == 0:
-        return np.full(n, float(v))
-    if v.shape != (n,):
-        raise ValueError(f"{name} must be a number or one value per point ({n}), got shape {v.shape}")
-    return v
-
-
-def sample_footprint(r, x, y, *, points_crs, length=None, width=None, azimuth=None, radius=None,
-                     frame: str = "true", gradient=None, block: int = 4096,
-                     check_crs: bool = True, declared_crs=None) -> dict:
-    """Statistics of the raster over a footprint about each point: a rectangle
-    with a stated long-axis direction, or a circle.
-
-    The footprint is centered on the point's own position, not on its pixel.
-    A pixel belongs to it when its CENTER lies inside or on the boundary (the
-    bounds carry a slack of 1e-9 of the footprint's size; a center exactly on
-    the boundary is in where the coordinates resolve that slack, see
-    docs/sampling.md); each such pixel counts once (no weighting by covered
-    area). Native resolution
-    only: nothing is resampled.
-
-    - Rectangle: ``length`` along ``azimuth`` (degrees clockwise from north)
-      and ``width`` across it, each a number or one value per point.
-    - Circle: ``radius``, a number or one value per point.
-
-    ``frame`` says what the lengths and the azimuth refer to, and is returned
-    with the result:
-
-    - ``'true'`` (default): lengths are meters on the ground and the azimuth is
-      from TRUE north. Each pixel-center offset is mapped to true east and
-      north with the grid's local map at the point
-      (:func:`groundcontrol.crs.grid_jacobian`, on the ellipsoid), which
-      accounts for the scale factor, the meridian convergence and a
-      non-conformal grid in one step. Needs a projected CRS.
-    - ``'grid'``: lengths are in raster CRS units and the azimuth is from GRID
-      north; no map is applied. A circle in this frame selects the same pixels
-      as ``sample_raster(radius=...)``, except centers that lie on the circle
-      to within the rounding of the coordinates.
-
-    Nodata pixels are left out. A footprint that crosses the raster's edge is
-    clipped to the raster, and ``fraction`` says so. A point outside the
-    raster, or a footprint that holds no valid pixel center, gets NaN and
-    ``n`` 0.
-
-    Returns a dict, arrays of one value per point unless noted:
-
-    - ``mean``, ``median``, ``nmad``: over the valid pixels in the footprint.
-    - ``n``: valid pixels in the footprint. ``n_nominal``: pixel centers in
-      the footprint, valid or not, beyond the raster's edge included.
-      ``fraction = n / n_nominal``.
-    - ``off_x``, ``off_y``: where the centroid of the valid pixel centers sits
-      relative to the point, along grid +x and +y in CRS units. The mean is
-      the surface's average over those pixel centers, so on sloping ground it
-      belongs to that centroid, not to the point: the difference is the
-      gradient times this offset.
-    - ``mean_recentered`` (only with ``gradient=(dzdx, dzdy)``, the grid
-      gradient per point as :func:`sample_gradient` returns it):
-      ``mean - dzdx * off_x - dzdy * off_y``, the mean moved to the point along
-      a plane with that gradient. Exact when the surface is that plane. It is
-      never applied to ``mean`` itself.
-    - ``frame`` (str) and ``k`` (int, the half-width in pixels of the window
-      read per point).
-
-    ``x``, ``y`` are 1-D arrays in ``points_crs`` (required, checked against
-    the raster's CRS as in :func:`sample_points`). No default length, width,
-    azimuth or radius exists: they describe the measurement being compared,
-    which is the caller's knowledge.
-    """
-    if frame not in FOOTPRINT_FRAMES:
-        raise ValueError(f"frame must be one of {FOOTPRINT_FRAMES}, got {frame!r}")
-    x, y = _xy_arrays(x, y)
-    npt = x.size
-    rect = (length is not None, width is not None, azimuth is not None)
-    if radius is not None:
-        if any(rect):
-            raise ValueError("give a circle (radius) or a rectangle (length, width, azimuth), "
-                             "not both")
-        rad = _per_point(radius, npt, "radius")
-        if not (np.isfinite(rad).all() and (rad > 0).all()):
-            raise ValueError("radius must be positive and finite")
-        reach = rad
-    elif all(rect):
-        L, Wd = _per_point(length, npt, "length"), _per_point(width, npt, "width")
-        az = np.radians(_per_point(azimuth, npt, "azimuth"))
-        if not np.isfinite(az).all():
-            raise ValueError("azimuth must be finite")
-        if not (np.isfinite(L).all() and np.isfinite(Wd).all() and (L > 0).all() and (Wd > 0).all()):
-            raise ValueError("length and width must be positive and finite")
-        reach = np.hypot(L / 2.0, Wd / 2.0)
-    else:
-        raise ValueError("a rectangle needs length, width and azimuth; a circle needs radius")
-    if gradient is not None:
-        gx, gy = (_per_point(g, npt, "gradient") for g in gradient)
-
-    da = _open_for_points(r, points_crs, check_crs, declared_crs)
-    grid = _Grid(da)
-    out = {key: np.full(npt, np.nan) for key in ("mean", "median", "nmad", "fraction",
-                                                 "off_x", "off_y")}
-    n_valid = np.zeros(npt, dtype="int64")
-    n_nominal = np.zeros(npt, dtype="int64")
-    try:
-        row, col, px, py, inb = grid.index(x, y)
-        k = 1
-        Ainv = None
-        if inb.any():
-            scale = 1.0
-            if frame == "true":
-                A = _point_jacobian(grid.crs, x[inb], y[inb])
-                scale = float(np.linalg.norm(A, 2, axis=(-2, -1)).max())   # grid units per meter
-                Ainv = np.full((npt, 2, 2), np.nan)
-                Ainv[inb] = _mat2_inverse(A)
-            k = int(np.ceil(float(reach[inb].max()) * scale / min(abs(grid.a), abs(grid.e)))) + 1
-        off = np.arange(-k, k + 1, dtype="float64")
-        for idx, Z in _gather(grid, row, col, inb, k, block):
-            # offsets of the pixel centers from the POINT, along grid +x and +y
-            X = np.broadcast_to((off[None, None, :] - px[idx, None, None]) * grid.a, Z.shape)
-            Y = np.broadcast_to((off[None, :, None] - py[idx, None, None]) * grid.e, Z.shape)
-            if frame == "true":
-                Ai = Ainv[idx]
-                E = Ai[:, 0, 0, None, None] * X + Ai[:, 0, 1, None, None] * Y
-                N = Ai[:, 1, 0, None, None] * X + Ai[:, 1, 1, None, None] * Y
-            else:
-                E, N = X, Y
-            if radius is not None:
-                inside = E * E + N * N <= ((rad[idx] * (1.0 + _BOUNDARY_TOL)) ** 2)[:, None, None]
-            else:
-                s, c = np.sin(az[idx])[:, None, None], np.cos(az[idx])[:, None, None]
-                along, across = E * s + N * c, E * c - N * s
-                # closed bounds, with a slack of 1e-9 of the footprint's size: sin and
-                # cos of 90 degrees are not exactly 1 and 0, and without it a rectangle
-                # turned a quarter turn would drop boundary pixels its twin keeps
-                tol = (_BOUNDARY_TOL * reach[idx])[:, None, None]
-                inside = ((np.abs(along) <= (L[idx] / 2.0)[:, None, None] + tol)
-                          & (np.abs(across) <= (Wd[idx] / 2.0)[:, None, None] + tol))
-            valid = inside & np.isfinite(Z)
-            nv = valid.sum(axis=(1, 2))
-            n_valid[idx], n_nominal[idx] = nv, inside.sum(axis=(1, 2))
-            with np.errstate(invalid="ignore", divide="ignore"):
-                out["mean"][idx] = np.where(valid, Z, 0.0).sum(axis=(1, 2)) / nv
-                out["off_x"][idx] = np.where(valid, X, 0.0).sum(axis=(1, 2)) / nv
-                out["off_y"][idx] = np.where(valid, Y, 0.0).sum(axis=(1, 2)) / nv
-            V = np.where(valid, Z, np.nan).reshape(len(idx), -1)
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)      # all-NaN rows stay NaN
-                med = np.nanmedian(V, axis=1)
-                out["median"][idx] = med
-                out["nmad"][idx] = NMAD_CONSTANT * np.nanmedian(np.abs(V - med[:, None]), axis=1)
-    finally:
-        grid.close()
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out["fraction"] = np.where(n_nominal > 0, n_valid / np.maximum(n_nominal, 1), np.nan)
-    out["n"], out["n_nominal"] = n_valid, n_nominal
-    if gradient is not None:
-        out["mean_recentered"] = out["mean"] - gx * out["off_x"] - gy * out["off_y"]
-    out["frame"] = frame
     out["k"] = k
     return out

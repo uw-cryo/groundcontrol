@@ -1,4 +1,4 @@
-"""Array-level sampling, footprint statistics and windowed gradients.
+"""Array-level sampling and windowed gradients.
 
 All offline, synthetic GeoTIFFs in tmp_path. Planes carry a large constant
 (1500) on purpose: a gradient formula that lets the mean height leak in when
@@ -17,7 +17,6 @@ from rasterio.transform import Affine
 from groundcontrol import crs as gcrs
 from groundcontrol.sample import (
     horn_weights,
-    sample_footprint,
     sample_gradient,
     sample_points,
     sample_raster,
@@ -249,51 +248,6 @@ def test_true_north_gradient_matches_the_crs_functions(tmp_path):
                                g["aspect_true"], atol=1e-6)
 
 
-# ---------------------------------------------------------------------------
-# sample_footprint
-# ---------------------------------------------------------------------------
-
-def test_circle_in_the_grid_frame_is_sample_raster_radius(tmp_path):
-    rng = np.random.default_rng(7)
-    z = rng.normal(1500.0, 3.0, size=(60, 60))
-    z[20:24, 30:35] = -9999.0
-    tif = _write(tmp_path / "noise.tif", z, Affine(1, 0, X0, 0, -1, Y0 + 60), nodata=-9999.0)
-    x, y = _rand_points(250, -2, 62, seed=8)
-    f = sample_footprint(tif, x, y, points_crs=UTM, radius=3.5, frame="grid")
-    ref = sample_raster(gpd.GeoDataFrame(geometry=gpd.points_from_xy(x, y), crs=UTM), tif,
-                        radius=3.5)
-    np.testing.assert_array_equal(f["n"], ref["noise_n"].to_numpy())
-    np.testing.assert_array_equal(f["median"], ref["noise"].to_numpy())
-    np.testing.assert_allclose(f["nmad"], ref["noise_nmad"].to_numpy(), rtol=1e-12, equal_nan=True)
-    np.testing.assert_allclose(f["mean"], ref["noise_mean"].to_numpy(), rtol=1e-13, equal_nan=True)
-    assert (f["n"] > 0).sum() > 200 and (f["n"] == 0).sum() > 3
-    assert f["frame"] == "grid"
-
-
-def test_circle_keeps_pixels_exactly_on_it_and_matches_radius_mode(tmp_path):
-    """0.3 m pixels: a radius of 2, 3 and 5 pixels at pixel centers holds 13, 29 and
-    81 centers, some exactly on the circle."""
-    n, a = 40, 0.3
-    x0, y0 = 500000.1, 4100000.7
-    tif = _write(tmp_path / "third.tif", np.random.default_rng(0).normal(size=(n, n)),
-                 Affine(a, 0, x0, 0, -a, y0))
-    j, i = np.meshgrid(np.arange(8, 32), np.arange(8, 32))
-    x, y = x0 + (j.ravel() + 0.5) * a, y0 - (i.ravel() + 0.5) * a
-    for npx, want in ((2, 13), (3, 29), (5, 81)):
-        f = sample_footprint(tif, x, y, points_crs=UTM, radius=npx * a, frame="grid")
-        assert (f["n"] == want).all(), (npx, np.unique(f["n"]))
-        ref = sample_points(tif, x, y, points_crs=UTM, radius=npx * a)
-        np.testing.assert_array_equal(f["n"], ref["n"])
-        np.testing.assert_array_equal(f["median"], ref["value"])
-
-
-def test_azimuth_must_be_finite(tmp_path):
-    tif = _plane_tif(tmp_path)
-    with pytest.raises(ValueError, match="azimuth"):
-        sample_footprint(tif, [X0 + 40.0, X0 + 41.0], [Y0 + 40.0, Y0 + 40.0], points_crs=UTM,
-                         length=4.0, width=2.0, azimuth=[0.0, np.nan])
-
-
 def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
     n, a = 40, 0.3
     x0, y0 = 500000.1, 4100000.7
@@ -309,149 +263,11 @@ def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
     np.testing.assert_array_equal(a_["count"], b_["count"])
 
 
-def test_rectangle_membership_is_pixel_centers_closed_about_the_point(tmp_path):
-    tif = _plane_tif(tmp_path)
-    cx, cy = X0 + 40.5, Y0 + 40.5                                  # a pixel center
-    kw = dict(points_crs=UTM, frame="grid")
-    a = sample_footprint(tif, [cx], [cy], length=4.0, width=2.0, azimuth=0.0, **kw)
-    assert a["n"][0] == a["n_nominal"][0] == 5 * 3 and a["fraction"][0] == 1.0
-    b = sample_footprint(tif, [cx], [cy], length=4.0, width=2.0, azimuth=90.0, **kw)
-    assert b["n"][0] == 15
-    # just short of the next ring of centers: open would lose a ring, closed keeps it
-    c = sample_footprint(tif, [cx], [cy], length=3.999, width=2.0, azimuth=0.0, **kw)
-    assert c["n"][0] == 3 * 3
-    # the footprint follows the point, not its pixel: half a pixel east drops no column
-    # but a point on a pixel edge has an even number of columns within reach
-    d = sample_footprint(tif, [cx + 0.5], [cy], length=4.0, width=2.0, azimuth=0.0, **kw)
-    assert d["n"][0] == 5 * 2
-    assert d["off_x"][0] == pytest.approx(0.0) and a["off_x"][0] == pytest.approx(0.0)
-    e = sample_footprint(tif, [cx + 0.25], [cy], length=4.0, width=2.0, azimuth=0.0, **kw)
-    assert e["n"][0] == 5 * 2 and e["off_x"][0] == pytest.approx(0.25)
-
-
-@pytest.mark.parametrize("az", [10.0, 100.0, 190.0, 280.0, 55.0])
-@pytest.mark.parametrize("length", [40.0, 20.0])
-def test_rectangle_mean_on_a_plane(tmp_path, az, length):
-    """The mean is the plane at the centroid of the pixels used; with the plane's
-    gradient supplied it is the plane at the point."""
-    tif = _plane_tif(tmp_path, n=120)
-    x, y = _rand_points(120, 30, 90, seed=int(az))
-    f = sample_footprint(tif, x, y, points_crs=UTM, length=length, width=11.0, azimuth=az,
-                         frame="grid", gradient=(GX, GY))
-    assert (f["fraction"] == 1).all() and (f["n"] > length * 11 * 0.9).all()
-    np.testing.assert_allclose(f["mean_recentered"], _plane(x, y), rtol=0, atol=1e-9)
-    np.testing.assert_allclose(f["mean"], _plane(x + f["off_x"], y + f["off_y"]), rtol=0, atol=1e-9)
-    assert np.abs(f["mean"] - _plane(x, y)).max() > 1e-4          # the offset is real
-    np.testing.assert_allclose(f["median"], _plane(x, y), atol=0.2)
-    g = sample_footprint(tif, x, y, points_crs=UTM, length=length, width=11.0, azimuth=az + 180,
-                         frame="grid")
-    np.testing.assert_array_equal(g["n"], f["n"])                 # the rectangle is symmetric
-    assert "mean_recentered" not in g
-
-
-def test_footprint_nodata_edge_and_outside(tmp_path):
-    holes = (slice(36, 40), slice(38, 44))                          # 24 pixels
-    tif = _plane_tif(tmp_path, holes=holes)
-    kw = dict(points_crs=UTM, length=20.0, width=6.0, azimuth=90.0, frame="grid")
-    # rows 36..39 are y in (40, 44]; a point at y 42.5 has the hole inside its footprint
-    f = sample_footprint(tif, [X0 + 40.5, X0 + 2.5, X0 - 3.0, np.nan],
-                         [Y0 + 42.5, Y0 + 10.5, Y0 + 10.5, Y0 + 10.5], **kw)
-    assert f["n_nominal"][0] == 21 * 7 and f["n"][0] == 21 * 7 - 24
-    assert f["fraction"][0] == pytest.approx(1 - 24 / 147)
-    # 2.5 m from the west edge: centers at -7.5..-0.5 m are beyond it, 13 columns remain
-    assert f["n_nominal"][1] == 21 * 7 and f["n"][1] == 13 * 7
-    assert f["fraction"][1] == pytest.approx(13 / 21)
-    assert f["off_x"][1] == pytest.approx(4.0)                     # centroid pulled inward
-    for i in (2, 3):                                               # outside, and not finite
-        assert f["n"][i] == 0 and np.isnan(f["mean"][i]) and np.isnan(f["fraction"][i])
-    assert np.isfinite(f["mean"][:2]).all()
-
-
-def test_footprint_in_memory_and_tiling_agree(tmp_path):
-    holes = (slice(30, 36), slice(40, 47))
-    tif = _plane_tif(tmp_path, holes=holes)
-    x, y = _rand_points(200, -2, 82, seed=9)
-    az = np.random.default_rng(10).uniform(0, 360, 200)
-    kw = dict(points_crs=UTM, length=14.0, width=5.0, azimuth=az, frame="grid")
-    a = sample_footprint(tif, x, y, **kw)
-    b = sample_footprint(tif, x, y, block=16, **kw)
-    c = sample_footprint(_mem(tif), x, y, **kw)
-    for key in ("mean", "median", "nmad", "n", "n_nominal", "fraction", "off_x", "off_y"):
-        np.testing.assert_array_equal(a[key], b[key])
-        np.testing.assert_array_equal(a[key], c[key])
-    assert (a["fraction"] < 1).sum() > 10 and (a["fraction"] == 1).sum() > 100
-
-
-def test_footprint_arguments(tmp_path):
-    tif = _plane_tif(tmp_path)
-    x, y = [X0 + 40.0], [Y0 + 40.0]
-    for bad in ({}, {"length": 4.0, "width": 2.0}, {"radius": 3.0, "length": 4.0},
-                {"radius": -1.0}, {"length": 4.0, "width": 0.0, "azimuth": 0.0}):
-        with pytest.raises(ValueError):
-            sample_footprint(tif, x, y, points_crs=UTM, **bad)
-    with pytest.raises(ValueError, match="frame must be"):
-        sample_footprint(tif, x, y, points_crs=UTM, radius=3.0, frame="utm")
-    with pytest.raises(ValueError, match="one value per point"):
-        sample_footprint(tif, x, y, points_crs=UTM, radius=[3.0, 4.0])
-    with pytest.raises(ValueError, match="pixel limit"):
-        sample_footprint(tif, x, y, points_crs=UTM, radius=5000.0, frame="grid")
-
-
-def test_true_frame_follows_the_ground_not_the_grid(tmp_path):
-    """Polar stereographic, 25 degrees off its central meridian and 10 degrees off
-    its standard parallel: grid north is 25 degrees from true north and the grid is
-    ~4 % larger than the ground. The reference membership is built from geodesic
-    distances and azimuths, independent of the code under test."""
-    ps = "EPSG:3413"
-    lon0, lat0 = -20.0, 60.0
-    px0, py0 = pyproj.Transformer.from_crs("EPSG:4326", ps, always_xy=True).transform(lon0, lat0)
-    n, px = 240, 10.0
-    x00, y00 = np.floor(px0 / px) * px - (n // 2) * px, np.floor(py0 / px) * px + (n // 2) * px
-    j, i = np.meshgrid(np.arange(n), np.arange(n))
-    xc, yc = x00 + (j + 0.5) * px, y00 - (i + 0.5) * px
-    lon, lat = pyproj.Transformer.from_crs(ps, "EPSG:4326", always_xy=True).transform(xc, yc)
-    az, _, dist = pyproj.Geod(ellps="WGS84").inv(np.full(lon.shape, lon0), np.full(lat.shape, lat0),
-                                                 lon, lat)
-    az0, L, W = 15.0, 1000.0, 300.0
-    along, across = dist * np.cos(np.radians(az - az0)), dist * np.sin(np.radians(az - az0))
-    inside = (np.abs(along) <= L / 2) & (np.abs(across) <= W / 2)
-    tif = _write(tmp_path / "ps.tif", inside.astype("float64"), Affine(px, 0, x00, 0, -px, y00),
-                 crs=ps)
-    kw = dict(points_crs=ps, length=L, width=W, azimuth=az0)
-    t = sample_footprint(tif, [px0], [py0], frame="true", **kw)
-    g = sample_footprint(tif, [px0], [py0], frame="grid", **kw)
-    k_scale = (1 + np.sin(np.radians(70))) / (1 + np.sin(np.radians(lat0)))     # ~1.039
-    assert t["frame"] == "true" and g["frame"] == "grid"
-    # true frame: the same pixels as the geodesic rectangle, up to its boundary
-    assert abs(int(t["n"][0]) - int(inside.sum())) <= 0.01 * inside.sum()
-    assert t["mean"][0] > 0.99
-    # grid frame: rotated by the convergence and too small by the scale factor
-    assert g["mean"][0] < 0.75
-    assert t["n"][0] / g["n"][0] == pytest.approx(k_scale ** 2, rel=0.02)
-    assert g["n"][0] == pytest.approx(L * W / px ** 2, rel=0.02)
-    # a circle has no direction: only the scale differs
-    ct = sample_footprint(tif, [px0], [py0], points_crs=ps, radius=400.0, frame="true")
-    cg = sample_footprint(tif, [px0], [py0], points_crs=ps, radius=400.0, frame="grid")
-    assert ct["n"][0] / cg["n"][0] == pytest.approx(k_scale ** 2, rel=0.02)
-
-
-def test_true_frame_on_utm_is_close_to_the_grid_frame(tmp_path):
-    tif = _plane_tif(tmp_path, n=120)
-    x, y = _rand_points(50, 30, 90, seed=11)
-    kw = dict(points_crs=UTM, length=40.0, width=11.0, azimuth=37.0)
-    t = sample_footprint(tif, x, y, frame="true", **kw)
-    g = sample_footprint(tif, x, y, frame="grid", **kw)
-    # 0.4 degrees of convergence over a 20 m half-length moves the ends by ~0.15 m:
-    # a few boundary pixels change, the mean barely
-    assert (np.abs(t["n"] - g["n"]) <= 12).all() and (t["n"] != g["n"]).any()
-    np.testing.assert_allclose(t["mean"], g["mean"], atol=0.05)
-
-
 # ---------------------------------------------------------------------------
 # reference numbers from an independent implementation
 # ---------------------------------------------------------------------------
 
-REF = np.load(__file__.replace("test_sample_footprint.py", "data/sampler_reference.npz"))
+REF = np.load(__file__.replace("test_sample_gradient.py", "data/sampler_reference.npz"))
 
 
 def _reference_tif(tmp_path, px, n):
@@ -472,12 +288,10 @@ def _reference_tif(tmp_path, px, n):
 @pytest.mark.parametrize("tag,px,n,k", [("1m", 1.0, 400, 20), ("3m", 3.0, 200, 7)])
 def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path, tag, px, n, k):
     """300 points (pixel edges and centers, beside a nodata patch, outside and near
-    the border) sampled by a private pipeline's sampler: containing-pixel value,
-    Horn slope and aspect over a 40 m window, and a 40 m x 11 m rectangle mean in the
-    grid frame, moved to the point along the window's gradient. The two sets of rules
-    agree on windows with every pixel valid and rectangles that fit the window; there
-    the numbers are the same to the last bit. Where they differ, this package's rule
-    is the stated one (docs/sampling.md)."""
+    the border) sampled by a private pipeline's sampler: containing-pixel value, and
+    Horn slope and aspect over a 40 m window. The two sets of rules agree on windows
+    with every pixel valid; there the numbers are the same to the last bit. Where they
+    differ, this package's rule is the stated one (docs/sampling.md)."""
     tif = _reference_tif(tmp_path, px, n)
     r = {key[:-len(tag) - 1]: REF[key] for key in REF.files if key.endswith("_" + tag)}
     x, y = r["x"], r["y"]
@@ -492,12 +306,6 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     np.testing.assert_array_equal(g["slope_grid"][full], r["slope"][full])
     d = np.abs((g["aspect_grid"][full] - r["aspect"][full] + 180) % 360 - 180)
     assert d.max() < 1e-12
-    f = sample_footprint(tif, x, y, points_crs=UTM, length=40.0, width=11.0,
-                         azimuth=r["az_deg"], frame="grid", gradient=(g["dzdx"], g["dzdy"]))
-    same = (r["fp_frac"] == 1) & np.isfinite(r["value_fp"])
-    assert same.sum() > 200
-    np.testing.assert_array_equal(f["n"][same], r["fp_count"][same])
-    np.testing.assert_array_equal(f["mean_recentered"][same], r["value_fp"][same])
     # windows with nodata: the reference used the two separated sums there and is
     # tens of degrees off on this 1500 m surface; the plane fit is not
     part = has & ~full

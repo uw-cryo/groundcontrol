@@ -160,7 +160,7 @@ src/groundcontrol/
   aoi.py           AOI contract: bbox / vector file / raster footprint / GeoDataFrame
   networks.py      curated reference-network membership registry (ngs_cors, igs)
   assess.py        transform -> sample -> stats assessment pipeline
-  sample.py        raster sampling (points, radius, footprints, windowed gradients)
+  sample.py        raster sampling (points, radius, windowed gradients)
   accuracy.py      dual-track residual statistics (robust + ASPRS/LBS parametric)
   io.py            GeoParquet/CSV export + transform provenance
   figures.py       standard per-site control + validation figure bundles, contact sheets

@@ -248,6 +248,29 @@ def test_true_north_gradient_matches_the_crs_functions(tmp_path):
                                g["aspect_true"], atol=1e-6)
 
 
+def test_gradient_window_has_a_pixel_limit(tmp_path):
+    tif = _plane_tif(tmp_path)
+    with pytest.raises(ValueError, match="pixel limit"):
+        sample_gradient(tif, [X0 + 40.0], [Y0 + 40.0], points_crs=UTM, k=600)
+
+
+def test_true_north_gradient_needs_a_crs_it_can_use(tmp_path):
+    """A raster with no CRS, or one on another prime meridian, cannot give a
+    true-north gradient: a clear error that names the option that works."""
+    x, y = _centers(20, 1.0)
+    nocrs = _write(tmp_path / "nocrs.tif", _plane(x, y), Affine(1, 0, X0, 0, -1, Y0 + 20), crs=None)
+    px, py = [X0 + 10.2], [Y0 + 10.3]
+    with pytest.raises(ValueError, match="declares none; use true_north=False"):
+        sample_gradient(nocrs, px, py, points_crs=UTM, k=1, check_crs=False)
+    g = sample_gradient(nocrs, px, py, points_crs=UTM, k=1, check_crs=False, true_north=False)
+    np.testing.assert_allclose(g["dzdx"], GX, rtol=1e-9)
+    paris = "EPSG:27572"                                   # NTF (Paris) / Lambert zone II
+    ptif = _write(tmp_path / "paris.tif", _plane(x, y), Affine(1, 0, X0, 0, -1, Y0 + 20), crs=paris)
+    with pytest.raises(NotImplementedError, match="Greenwich") as err:
+        sample_gradient(ptif, px, py, points_crs=paris, k=1)
+    assert "frame=" not in str(err.value) and "true_north=False" in str(err.value)
+
+
 def test_in_memory_grid_from_a_file_matches_the_file_on_pixel_edges(tmp_path):
     n, a = 40, 0.3
     x0, y0 = 500000.1, 4100000.7

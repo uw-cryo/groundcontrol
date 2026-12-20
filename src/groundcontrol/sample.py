@@ -820,7 +820,7 @@ def _point_jacobian(crs, x, y):
     if geod is None or geod.prime_meridian.longitude != 0:
         raise NotImplementedError(
             f"true-north gradients need a Greenwich-based projected CRS, got "
-            f"{hcrs.name!r}; use frame='grid' or true_north=False")
+            f"{hcrs.name!r}; use true_north=False")
     A = np.full(x.shape + (2, 2), np.nan)
     ok = np.isfinite(x) & np.isfinite(y)
     if ok.any():

@@ -356,12 +356,13 @@ def _reference_tif(tmp_path, px, n):
 
 
 @pytest.mark.parametrize("tag,px,n,k", [("1m", 1.0, 400, 20), ("3m", 3.0, 200, 7)])
-def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path, tag, px, n, k):
+def test_matches_an_independent_sampler_where_the_rules_agree(tmp_path, tag, px, n, k):
     """Test 16 (this frozen fixture exists for a 40 m window only: k 20 on 1 m
     and k 7 on 3 m pixels). 300 points (pixel edges and centers, beside a nodata
     patch, outside and near the border) sampled by a private pipeline's sampler: containing-pixel value, and
     Horn slope and aspect over a 40 m window. The two sets of rules agree on windows
-    with every pixel valid; there the numbers are the same to the last bit. Where they
+    with every pixel valid; there the values are equal and the slopes agree to 1e-12
+    degrees, the room another platform's floating point needs. Where they
     differ, this package's rule is the stated one (docs/sampling.md)."""
     tif = _reference_tif(tmp_path, px, n)
     r = {key[:-len(tag) - 1]: REF[key] for key in REF.files if key.endswith("_" + tag)}
@@ -374,7 +375,7 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
     has = np.isfinite(r["slope"])
     np.testing.assert_array_equal(g["count"][has], r["count"][has])
     assert full.sum() > 200
-    np.testing.assert_array_equal(g["slope_grid"][full], r["slope"][full])
+    np.testing.assert_allclose(g["slope_grid"][full], r["slope"][full], rtol=0, atol=1e-12)
     d = np.abs((g["aspect_grid"][full] - r["aspect"][full] + 180) % 360 - 180)
     assert d.max() < 1e-12
     # windows with nodata: the reference used the two separated sums there and is

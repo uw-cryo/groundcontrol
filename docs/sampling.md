@@ -356,10 +356,10 @@ grouping makes more and smaller reads than one large read would.
 
 The tests compare these functions with numbers from a private pipeline's sampler on a
 synthetic surface, at 300 points on a 1 m raster and 300 points on a 3 m raster. The two sets
-of rules agree in two cases, and there the results are identical to the last bit:
+of rules agree in two cases:
 
-- the value of the containing pixel;
-- the slope on a window with every pixel valid.
+- the value of the containing pixel, which is identical to the last bit;
+- the slope on a window with every pixel valid, which agrees to 1e-12 degrees.
 
 Where a window has missing pixels, that sampler fits partial windows and this package returns
 NaN.

@@ -449,39 +449,45 @@ def _radius_stats(arr, xc, yc, xq, yq, radius):
 
 
 
-#: max wasted pixels a group read may spend per point before it is split
-#: (owner 2026-08-30, Las Vegas 0.5 m VRT: fixed 4096-px blocks read 1.5 GB
-#: — 241 windows up to 13 Mpx — to sample 671 scattered points needing ~6 kpx;
-#: ~30 s per product)
-_PER_POINT_PX = 256 * 256
+#: a group read may take this many times the per-point window, per point, before it is
+#: split, and at least _MIN_CAP_PX pixels per point. For 41 x 41 windows on a 3000 x 3000
+#: raster with 4096-pixel blocks, a fixed 65,536 pixels per point read 10.7 times the
+#: pixels needed for 500 scattered points and 38.5 times for a 500-point diagonal track,
+#: each in one read; this rule reads 2.5 and 10.3 times.
+_CAP_FACTOR = 4
+_MIN_CAP_PX = 4096
 
 
 def _point_windows(rows, cols, idx, halo_r, halo_c, H, W, block):
     """Yield ``(idx, rr0, rr1, cc0, cc1)`` read groups for the point set.
 
     Recursive spatial split: a group is read in one window when the tight
-    bbox (+halo) fits the ``block``-squared memory cap AND wastes at most
-    ``_PER_POINT_PX`` pixels per point; otherwise it splits at the midpoint
-    of the longer point-span axis (both halves provably non-empty) and
-    recurses. Dense clusters still amortize into one read; isolated points
-    read a few-pixel window instead of a multi-megapixel tile. A group
-    whose points share one pixel (or a lone point with a big radius halo)
-    can no longer split and is yielded regardless of the waste cap.
+    bbox (+halo) fits the ``block``-squared memory cap AND reads at most
+    ``max(_CAP_FACTOR * window, _MIN_CAP_PX)`` pixels per point, with
+    ``window = (2 halo_r + 1) (2 halo_c + 1)`` the per-point window of the call;
+    otherwise it splits at the midpoint of the longer point-span axis (both
+    halves provably non-empty) and recurses. Dense clusters still amortize into
+    one read; isolated points read about their own window. A group whose points
+    share one pixel can no longer split and is yielded regardless of the cap.
     """
+    cap = max(_CAP_FACTOR * (2 * halo_r + 1) * (2 * halo_c + 1), _MIN_CAP_PX)
+    yield from _split_windows(rows, cols, idx, halo_r, halo_c, H, W, block, cap)
+
+
+def _split_windows(rows, cols, idx, halo_r, halo_c, H, W, block, cap):
     sr, sc = rows[idx], cols[idx]
     rr0, rr1 = max(0, int(sr.min()) - halo_r), min(H, int(sr.max()) + halo_r + 1)
     cc0, cc1 = max(0, int(sc.min()) - halo_c), min(W, int(sc.max()) + halo_c + 1)
     area = (rr1 - rr0) * (cc1 - cc0)
     rspan, cspan = int(sr.max() - sr.min()), int(sc.max() - sc.min())
-    if (area <= block * block and area <= len(idx) * _PER_POINT_PX) \
-            or (rspan == 0 and cspan == 0):
+    if (area <= block * block and area <= len(idx) * cap) or (rspan == 0 and cspan == 0):
         yield idx, rr0, rr1, cc0, cc1
         return
     v = sr if rspan >= cspan else sc
     cut = (int(v.min()) + int(v.max())) // 2  # span > 0: both halves non-empty
     lo = v <= cut
-    yield from _point_windows(rows, cols, idx[lo], halo_r, halo_c, H, W, block)
-    yield from _point_windows(rows, cols, idx[~lo], halo_r, halo_c, H, W, block)
+    yield from _split_windows(rows, cols, idx[lo], halo_r, halo_c, H, W, block, cap)
+    yield from _split_windows(rows, cols, idx[~lo], halo_r, halo_c, H, W, block, cap)
 
 
 def _array_geotransform(da: xr.DataArray):

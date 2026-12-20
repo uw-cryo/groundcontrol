@@ -37,9 +37,11 @@ synthetic rasters it builds.
   - An xarray DataArray whose values are in memory. It is sampled from those values,
     with its own coordinates, CRS and nodata, and is never copied whole. Its x coordinates
     must be evenly spaced, and so must its y coordinates, with at least two along each axis.
-    An array with uneven or single coordinates raises `ValueError`.
+    An array with uneven or single coordinates raises `ValueError`. Coordinates stored as
+    float32 pass when they depart from a regular grid only by their own rounding.
   - A lazy DataArray, with or without dask, is read from its source file only when the
     sampler can prove that it is the array `rioxarray.open_rasterio` returned for that file.
+    A dask array from `xarray.open_dataset` with the rasterio engine is accepted the same way.
     The array may have its one band selected, a new name, new attributes or a new nodata.
     Any other operation after the open that leaves the array lazy makes the proof fail.
     Examples are a dask computation, a shift, a roll, a reindexing, a rechunk and a persist.

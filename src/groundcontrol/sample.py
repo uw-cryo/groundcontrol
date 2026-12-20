@@ -142,13 +142,18 @@ def _band_getitem(layer, base: str, name: str) -> bool:
     return len(layer) > 0
 
 
+#: dask layer names of the two openers whose untouched arrays are read from their file
+_OPENER_PREFIXES = ("open_rasterio-", "open_dataset-")
+
+
 def _opener_problem(da: xr.DataArray, src: str):
     """Why the lazy ``da`` is not provably the array ``rioxarray.open_rasterio``
     returned for ``src``, or ``None`` when it is.
 
     Without dask the array's backend must be rioxarray's read of the whole file,
     with at most band index 0 selected. With dask the graph must be the opener's
-    own: its two layers ``original-open_rasterio-...`` and ``open_rasterio-...``,
+    own: its two layers ``original-open_rasterio-...`` and ``open_rasterio-...``
+    (``open_dataset-`` when the array came from ``xr.open_dataset(engine="rasterio")``),
     and at most one more layer that only selects band index 0 of each block. The
     backend in the original layer is then held to the same rule. Renaming the
     array and editing its attributes keep the backend. Any computation, a shift,
@@ -164,12 +169,12 @@ def _opener_problem(da: xr.DataArray, src: str):
         layers = dict(graph.layers)
         name = data.name
         base, extra = name, None
-        if not name.startswith("open_rasterio-"):
+        if not name.startswith(_OPENER_PREFIXES):
             deps = graph.dependencies.get(name, set())
             if len(deps) != 1:
                 return "its dask graph is not the opener's own"
             base, extra = next(iter(deps)), name
-        if (not base.startswith("open_rasterio-")
+        if (not base.startswith(_OPENER_PREFIXES)
                 or set(layers) != {base, "original-" + base} | ({extra} if extra else set())
                 or (extra and not _band_getitem(layers[extra], base, extra))):
             return "its dask graph is not the opener's own"
@@ -571,10 +576,13 @@ def _split_windows(rows, cols, idx, halo_r, halo_c, H, W, block, cap):
 _REGULAR_TOL_PX = 1e-6
 
 
-def _check_regular(v: np.ndarray, axis: str) -> None:
+def _check_regular(v: np.ndarray, axis: str, dtype=np.float64) -> None:
     """Raise ``ValueError`` unless the coordinates ``v`` of one axis are evenly spaced:
-    each within 1e-6 of a pixel of ``linspace(v[0], v[-1], n)``. A single coordinate
-    has no spacing to read and raises too."""
+    each within a tolerance of ``linspace(v[0], v[-1], n)``. The tolerance is 1e-6 of
+    a pixel, or four rounding steps of the coordinates' stored ``dtype`` when that is
+    larger, so float32 coordinates of a regular grid pass. The tolerance never exceeds
+    a quarter of a pixel: a missing row or column departs by half a pixel or more and
+    raises. A single coordinate has no spacing to read and raises too."""
     n = v.size
     if n < 2:
         raise ValueError(f"the DataArray has a single {axis} coordinate, so its pixel size "
@@ -583,7 +591,13 @@ def _check_regular(v: np.ndarray, axis: str) -> None:
     step = (v[-1] - v[0]) / (n - 1)
     with np.errstate(invalid="ignore", divide="ignore"):
         dev = float(np.abs(v - np.linspace(v[0], v[-1], n)).max() / abs(step))
-    if not (np.isfinite(step) and step != 0 and dev <= _REGULAR_TOL_PX):
+    tol = _REGULAR_TOL_PX
+    if np.issubdtype(dtype, np.floating) and np.isfinite(step) and step != 0:
+        with np.errstate(invalid="ignore"):
+            rounding = 4 * np.finfo(dtype).eps * float(np.abs(v).max()) / abs(step)
+        if np.isfinite(rounding):
+            tol = min(max(tol, rounding), 0.25)
+    if not (np.isfinite(step) and step != 0 and dev <= tol):
         raise ValueError(f"the DataArray's {axis} coordinates are not evenly spaced: the largest "
                          f"departure from a regular grid is {dev:.6g} pixels. The sampler reads "
                          "a regular grid only. Reindex the array onto a regular grid, or write "
@@ -603,8 +617,8 @@ def _array_geotransform(da: xr.DataArray):
     on a pixel size that is not exactly representable, a point exactly on a pixel
     edge can then fall on either side of it."""
     xv, yv = da.x.values.astype("float64"), da.y.values.astype("float64")
-    _check_regular(xv, "x")
-    _check_regular(yv, "y")
+    _check_regular(xv, "x", da.x.dtype)
+    _check_regular(yv, "y", da.y.dtype)
     try:
         T = da.rio.transform(recalc=False)
     except Exception:                       # no rio accessor state to read

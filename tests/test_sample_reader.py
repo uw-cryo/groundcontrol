@@ -372,6 +372,42 @@ def test_in_memory_array_with_uneven_coordinates_raises(tmp_path):
                                   sample_points(tif, x, y, points_crs=UTM)["value"])
 
 
+def test_float32_coordinates_of_a_regular_grid_are_sampled():
+    """Coordinates stored as float32, as many netCDF files hold them, round by a few
+    hundredths of a pixel on a 1 arc-second grid. The array is a regular grid and is
+    sampled. The same array with one column missing still raises."""
+    n, step = 400, 1.0 / 3600.0
+    lon = -120.0 + (np.arange(n) + 0.5) * step
+    lat = 40.0 - (np.arange(n) + 0.5) * step
+    z = 1000.0 + 0.1 * np.arange(n)[None, :] + 0.05 * np.arange(n)[:, None]
+    da = xr.DataArray(z, dims=("y", "x"),
+                      coords={"y": lat.astype("float32"), "x": lon.astype("float32")})
+    da = da.rio.write_crs("EPSG:4326")
+    assert float(np.abs(da.x.values.astype("float64") - lon).max()) / step > 1e-3
+    cols, rows = np.array([20.3, 200.0, 371.6]), np.array([33.1, 180.5, 350.2])
+    x, y = -120.0 + (cols + 0.5) * step, 40.0 - (rows + 0.5) * step
+    got = sample_points(da, x, y, points_crs="EPSG:4326", method="linear")["value"]
+    np.testing.assert_allclose(got, 1000.0 + 0.1 * cols + 0.05 * rows, atol=0.02)
+    gap = da.isel(x=np.r_[0:150, 151:n])
+    with pytest.raises(ValueError, match="not evenly spaced"):
+        sample_points(gap, x, y, points_crs="EPSG:4326", method="linear")
+
+
+def test_untouched_open_dataset_array_is_read_from_its_file(tmp_path):
+    """A dask array from ``xr.open_dataset(engine="rasterio")`` is the opener's own
+    view of the file and gives the path's results. The same array with changed values
+    raises."""
+    pytest.importorskip("dask")
+    tif = _tif(tmp_path, nodata=-9999.0)
+    x, y = _pts()
+    ref = _all(tif, x, y)
+    da = xr.open_dataset(tif, engine="rasterio", chunks={})["band_data"]
+    assert not gs._in_memory(da)
+    _assert_same(ref, _all(da, x, y))
+    with pytest.raises(ValueError, match="lazy view"):
+        sample_points(da.copy(data=da.data + 100.0), x, y, points_crs=UTM)
+
+
 def test_in_memory_array_with_one_row_or_column_raises(tmp_path):
     """A loaded array one pixel tall or wide has no pixel size along that axis:
     every entry point raises instead of placing every point in that pixel."""

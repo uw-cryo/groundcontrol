@@ -92,10 +92,12 @@ GeoParquet and provenance outputs.
 
 ## Accuracy (`accuracy.py`)
 
-Dual-track reporting: robust median and NMAD over all finite residuals, plus the parametric
-set the cal/val community expects (mean, standard deviation, RMSE, LE90, LE95) after
-an outlier gate, in the vocabulary of ASPRS Positional Accuracy Standards Ed. 2 and the
-USGS Lidar Base Specification. See [accuracy conventions](accuracy_conventions.md).
+Dual-track reporting: robust median, NMAD and robust RMSE over all finite residuals, plus the
+parametric set the cal/val community expects (mean, standard deviation, RMSE, LE90, LE95),
+also over all finite residuals, in the vocabulary of ASPRS Positional Accuracy Standards Ed. 2 and the
+USGS Lidar Base Specification. No outlier is removed by default: values beyond 3·NMAD of the
+median are counted (`n_flagged`), and an outlier gate before the parametric statistics is an
+option named by the caller. See [accuracy conventions](accuracy_conventions.md).
 
 ## DEM sampling (`sample.py`)
 

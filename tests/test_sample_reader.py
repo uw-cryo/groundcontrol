@@ -184,6 +184,61 @@ def test_dataarray_rule_rows(tmp_path):
     assert np.isfinite(sample_points(rep, *q, points_crs="EPSG:32610")["value"]).all()
 
 
+def _every_entry_point(r, x, y):
+    """One call of each entry point and method on ``r``."""
+    import geopandas as gpd
+    gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy(x, y), crs=UTM)
+    return [lambda: sample_points(r, x, y, points_crs=UTM, method="nearest"),
+            lambda: sample_points(r, x, y, points_crs=UTM, method="linear"),
+            lambda: gs.sample_raster(gdf, r, method="nearest"),
+            lambda: gs.sample_raster(gdf, r, radius=2.0),
+            lambda: sample_kernel(r, x, y, points_crs=UTM, shape="ellipse", length=4.0,
+                                  width=4.0),
+            lambda: sample_gradient(r, x, y, points_crs=UTM, k=1)]
+
+
+def test_in_memory_array_with_uneven_coordinates_raises(tmp_path):
+    """A loaded array with a gap in its coordinates, from a list isel or from
+    xr.concat of two tiles, raises for every entry point and method, naming the
+    axis and the departure in pixels. So do halves swapped out of order and a
+    gap along y. The same array without the gap still samples."""
+    tif = _tif(tmp_path)
+    base = rioxarray.open_rasterio(tif).squeeze("band", drop=True).load()
+    x, y = np.array([X0 + 10.3, X0 + 65.6]), np.array([Y0 + 21.05, Y0 + 30.2])
+    gapped = {
+        "isel": (base.isel(x=np.r_[0:30, 50:80]), "x"),
+        "concat": (xr.concat([base.isel(x=slice(0, 30)), base.isel(x=slice(50, 80))], dim="x"),
+                   "x"),
+        "swapped": (base.isel(x=np.r_[40:80, 0:40]), "x"),
+        "y gap": (base.isel(y=np.r_[0:20, 25:80]), "y"),
+    }
+    for name, (arr, axis) in gapped.items():
+        assert gs._in_memory(arr), name
+        for call in _every_entry_point(arr, x, y):
+            with pytest.raises(ValueError, match=f"{axis} coordinates are not evenly spaced: "
+                                                 r"the largest departure .* [0-9.e+-]+ pixels"):
+                call()
+    hand = xr.DataArray(np.ones((5, 6)), dims=("y", "x"),
+                        coords={"y": [5.5, 4.5, 3.5, 2.5, 1.5], "x": [0.5, 1.5, 2.5, 3.5, 4.5, 9.5]})
+    with pytest.raises(ValueError, match="x coordinates are not evenly spaced.*1.77778 pixels"):
+        sample_points(hand.rio.write_crs(UTM), [1.0], [2.0], points_crs=UTM)
+    for call in _every_entry_point(base, x, y):
+        call()
+    np.testing.assert_array_equal(sample_points(base, x, y, points_crs=UTM)["value"],
+                                  sample_points(tif, x, y, points_crs=UTM)["value"])
+
+
+def test_in_memory_array_with_one_row_or_column_raises(tmp_path):
+    """A loaded array one pixel tall or wide has no pixel size along that axis:
+    every entry point raises instead of placing every point in that pixel."""
+    base = rioxarray.open_rasterio(_tif(tmp_path)).squeeze("band", drop=True).load()
+    x, y = np.array([X0 + 10.3]), np.array([Y0 + 79.5])
+    for arr, axis in ((base.isel(y=[0]), "y"), (base.isel(x=[10]), "x")):
+        for call in _every_entry_point(arr, x, y):
+            with pytest.raises(ValueError, match=f"single {axis} coordinate.*cannot be determined"):
+                call()
+
+
 def test_scale_and_offset_are_refused_for_every_input(tmp_path):
     T, xc, yc = _grid(20, 1.0)
     p = tmp_path / "scaled.tif"

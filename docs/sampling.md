@@ -33,7 +33,9 @@ absolute deviation, 1.4826 times the median absolute deviation.
     handle serves many calls. Its CRS and origin are then the caller's responsibility. A
     dataset opened at an overview level and a `WarpedVRT` are refused.
   - An xarray DataArray. An array whose values are in memory is sampled from those values,
-    with its own coordinates, CRS and nodata, and is never copied whole. A lazy array is read
+    with its own coordinates, CRS and nodata, and is never copied whole. Its x coordinates
+    must be evenly spaced, and so must its y coordinates, with at least two along each axis.
+    An array with uneven or single coordinates raises `ValueError`. A lazy array is read
     from its source file only when it is an untouched view of the whole file. That means one
     band, the file's pixel centers and the file's CRS. Any other lazy array raises
     `ValueError`. The remedies are to pass the path, or to call `.compute()` first.

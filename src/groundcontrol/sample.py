@@ -118,7 +118,8 @@ class _Grid:
     - A path is opened here, inside :data:`_PATH_ENV`, and closed by :meth:`close`.
     - An open dataset is used as the caller opened it and is never closed here.
     - A DataArray whose values are in memory is read by window slices, with its
-      own coordinates, CRS and nodata. No whole-array copy is made.
+      own coordinates, CRS and nodata. No whole-array copy is made. Its x and y
+      coordinates must each be evenly spaced, with at least two of them.
     - A lazy DataArray is read from its source file only when it is an untouched
       view of that whole file: one band, the file's pixel centers to 1e-6 of a
       pixel, the file's CRS. Anything else raises ``ValueError``.
@@ -231,11 +232,6 @@ class _Grid:
             if v is not None and not np.isnan(v) and v != self.nodata:
                 self.extra_nodata.append(float(v))
 
-    def require_steps(self):
-        if self.a is None or self.e is None:
-            raise ValueError("this needs the pixel size, and an in-memory raster with a single "
-                             "row or column does not carry one")
-
     def read(self, r0, r1, c0, c1):
         """Float64 window ``[r0:r1, c0:c1]`` (in bounds) with invalid pixels as NaN."""
         if self._ds is None:
@@ -265,8 +261,8 @@ class _Grid:
         row, oky = _floor_index(y, self.e, self.f, self.H)
         inb = okx & oky
         with np.errstate(invalid="ignore"):
-            du = (x - self.c) / self.a - col if self.a is not None else np.zeros(x.shape)
-            dv = (y - self.f) / self.e - row if self.e is not None else np.zeros(y.shape)
+            du = (x - self.c) / self.a - col
+            dv = (y - self.f) / self.e - row
         return row, col, du, dv, inb
 
     def close(self):
@@ -457,10 +453,33 @@ def _split_windows(rows, cols, idx, halo_r, halo_c, H, W, block, cap):
     yield from _split_windows(rows, cols, idx[~lo], halo_r, halo_c, H, W, block, cap)
 
 
+#: largest departure, in pixels, of an in-memory array's coordinates from a regular grid
+_REGULAR_TOL_PX = 1e-6
+
+
+def _check_regular(v: np.ndarray, axis: str) -> None:
+    """Raise ``ValueError`` unless the coordinates ``v`` of one axis are evenly spaced:
+    each within 1e-6 of a pixel of ``linspace(v[0], v[-1], n)``. A single coordinate
+    has no spacing to read and raises too."""
+    n = v.size
+    if n < 2:
+        raise ValueError(f"the DataArray has a single {axis} coordinate, so its pixel size "
+                         f"along {axis} cannot be determined; keep at least two pixels along "
+                         "each axis, or pass the raster file")
+    step = (v[-1] - v[0]) / (n - 1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        dev = float(np.abs(v - np.linspace(v[0], v[-1], n)).max() / abs(step))
+    if not (np.isfinite(step) and step != 0 and dev <= _REGULAR_TOL_PX):
+        raise ValueError(f"the DataArray's {axis} coordinates are not evenly spaced: the largest "
+                         f"departure from a regular grid is {dev:.6g} pixels. The sampler reads "
+                         "a regular grid only. Reindex the array onto a regular grid, or write "
+                         "it to a raster file and pass the path.")
+
+
 def _array_geotransform(da: xr.DataArray):
     """``(a, x0, e, y0)`` of an in-memory ``(y, x)`` array: x step per column and x of
-    the first column's outer edge, the same for rows. ``None`` for an axis with a
-    single pixel, which has no step to read.
+    the first column's outer edge, the same for rows. Each axis must hold at least
+    two evenly spaced coordinates (:func:`_check_regular`).
 
     An array that came from a file usually still carries the file's geotransform
     (rioxarray keeps it on ``spatial_ref``); when that describes these center
@@ -470,32 +489,30 @@ def _array_geotransform(da: xr.DataArray):
     on a pixel size that is not exactly representable, a point exactly on a pixel
     edge can then fall on either side of it."""
     xv, yv = da.x.values.astype("float64"), da.y.values.astype("float64")
+    _check_regular(xv, "x")
+    _check_regular(yv, "y")
     try:
         T = da.rio.transform(recalc=False)
     except Exception:                       # no rio accessor state to read
         T = None
-    if (T is not None and not T.b and not T.d and T.a and T.e and xv.size > 1 and yv.size > 1
+    if (T is not None and not T.b and not T.d and T.a and T.e
             and abs(T.c + 0.5 * T.a - xv[0]) < 1e-6 * abs(T.a)
             and abs(T.c + (xv.size - 0.5) * T.a - xv[-1]) < 1e-6 * abs(T.a)
             and abs(T.f + 0.5 * T.e - yv[0]) < 1e-6 * abs(T.e)
             and abs(T.f + (yv.size - 0.5) * T.e - yv[-1]) < 1e-6 * abs(T.e)):
         return float(T.a), float(T.c), float(T.e), float(T.f)
-    a = (xv[-1] - xv[0]) / (xv.size - 1) if xv.size > 1 else None
-    e = (yv[-1] - yv[0]) / (yv.size - 1) if yv.size > 1 else None
-    return (a, None if a is None else xv[0] - a / 2.0,
-            e, None if e is None else yv[0] - e / 2.0)
+    a = (xv[-1] - xv[0]) / (xv.size - 1)
+    e = (yv[-1] - yv[0]) / (yv.size - 1)
+    return a, xv[0] - a / 2.0, e, yv[0] - e / 2.0
 
 
 def _floor_index(q, step, edge0, n):
     """Index of the pixel containing each ``q`` along one axis: ``floor((q - edge0) /
     step)`` with the signed step, the index rule of a geotransform. Returns ``(index,
-    inside)``. With no step (a single-pixel axis) every finite coordinate maps to
-    pixel 0."""
+    inside)``."""
     q = np.asarray(q, dtype="float64")
     finite = np.isfinite(q)
     idx = np.zeros(q.shape, dtype="int64")
-    if step is None:
-        return idx, finite
     idx[finite] = np.floor((q[finite] - edge0) / step).astype("int64")
     return idx, finite & (idx >= 0) & (idx < n)
 
@@ -602,7 +619,8 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
       ``WarpedVRT`` are refused.
     - An xarray DataArray. An array whose values are in memory is sampled from
       those values, with its own coordinates, CRS and nodata, and is never
-      copied whole. A lazy array is read from its source file only when it is an
+      copied whole. Its x and y coordinates must each be evenly spaced, with at
+      least two of them; any other array raises ``ValueError``. A lazy array is read from its source file only when it is an
       untouched view of that whole file: one band, the file's pixel centers and
       the file's CRS. Any other lazy array raises ``ValueError``; pass the path,
       or call ``.compute()`` first.
@@ -1360,7 +1378,6 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     wy = np.full(n, np.nan)
     try:
         kind = _check_frame(frame, grid.crs)
-        grid.require_steps()
         row, col, _, _, inb = grid.index(x, y)
         pin = np.where(inb)[0]
         A = None
@@ -1548,7 +1565,6 @@ def _kernel_core(grid, x, y, shape, L, Wd, az, stats, mvf, frame, block):
     for name in stats:
         out[name] = np.full(n, np.nan)
     kind = _check_frame(frame, grid.crs)
-    grid.require_steps()
     row, col, du, dv, inb = grid.index(x, y)
     pin = np.where(inb)[0]
     if not pin.size:

@@ -49,6 +49,28 @@ def test_refuses_beyond_89_degrees_and_non_geographic():
     assert np.isnan(A).all()
 
 
+ROTATED_POLE = ("+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p=30 +lon_0=10 "
+                "+datum=WGS84 +no_defs")
+
+
+def test_refuses_a_derived_geographic_crs():
+    """A rotated pole is geographic to pyproj, but its longitude and latitude are
+    not true east and north: refused, alone and inside a compound CRS. Plain
+    geographic CRSs, compound ones and other bodies still give a map."""
+    rp = pyproj.CRS(ROTATED_POLE)
+    assert rp.is_geographic and rp.is_derived
+    with pytest.raises(ValueError, match="derived geographic CRS.*not true east and north"):
+        geographic_jacobian(rp, 0.0, 10.0)
+    compound = pyproj.CRS.from_dict({"type": "CompoundCRS", "name": "rotated + EGM96",
+                                     "components": [rp.to_json_dict(),
+                                                    pyproj.CRS("EPSG:5773").to_json_dict()]})
+    with pytest.raises(ValueError, match="derived geographic CRS"):
+        geographic_jacobian(compound, 0.0, 10.0)
+    for code in ("EPSG:4326", "EPSG:4269", "OGC:CRS84", "EPSG:4979", "EPSG:4326+5773",
+                 "EPSG:4807", "EPSG:4267", "IAU_2015:30100"):
+        assert np.isfinite(geographic_jacobian(code, 0.0, 10.0)).all(), code
+
+
 def test_the_moon_uses_its_own_sphere():
     """IAU_2015:30100 (the Moon, a sphere of radius 1737.4 km) at latitude 20,
     against a Geod built from that CRS's ellipsoid. No Earth constant enters."""

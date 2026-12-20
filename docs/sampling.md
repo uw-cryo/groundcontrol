@@ -280,6 +280,11 @@ These changes apply to every mode.
   are NaN at a point where the package has no local map. That happens on a raster with no
   CRS, and with `frame="grid"` where the CRS or the point has no map, such as a point very
   near a pole.
+- **Points with no local map.** `frame="true"` needs the local map at every point inside the
+  raster. `sample_kernel` and `sample_gradient` raise a `ValueError` for the whole call when
+  one such point has none. That covers a point within about 220 m of a pole on a projected
+  raster, a point above 89 degrees latitude on a geographic raster, and grid coordinates
+  outside the projection's domain. Mask those points first, or use `frame="grid"`.
 - **Height unit.** Heights are converted to meters by the unit of the CRS's height axis. A
   raster with a 2-D CRS is taken as meters, and that is logged. A raster with heights in feet
   and a 2-D header needs `declared_crs` with its compound CRS.

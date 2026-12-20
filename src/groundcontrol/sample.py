@@ -1403,7 +1403,23 @@ def _point_jacobian(crs, x, y, radius: bool = False):
     if ok.any():
         lon, lat = pyproj.Transformer.from_crs(hcrs, geod.to_2d(), always_xy=True).transform(
             x[ok], y[ok])
-        A[ok] = grid_jacobian(hcrs, lon, lat)
+        lon, lat = np.asarray(lon, dtype="float64"), np.asarray(lat, dtype="float64")
+        # grid coordinates that are no place on the ellipsoid: PROJ inverts them to inf,
+        # or to a longitude/latitude its forward projection then refuses with its own
+        # exception type. Both are one refusal here, a ValueError naming the point
+        off = ~(np.isfinite(lon) & np.isfinite(lat))
+        if off.any():
+            i = int(np.flatnonzero(off)[0])
+            where = f"at x={x[ok][i]}, y={y[ok][i]}"
+        else:
+            try:
+                A[ok] = grid_jacobian(hcrs, lon, lat)
+                return A
+            except pyproj.exceptions.ProjError as err:
+                where = f"at one of {lon.size} points ({err})"
+        raise ValueError(
+            f"{hcrs.name!r} has no local map {where}: outside the projection's domain. "
+            "Mask such points first, or use frame='grid'")
     return A
 
 

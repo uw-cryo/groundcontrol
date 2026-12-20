@@ -664,9 +664,9 @@ def _open_checked(r, points_crs, check_crs, declared_crs, height_kind=None,
                   allow_vertical_mismatch=False, require_points_crs=True) -> _Grid:
     """Open ``r`` and check the points' frame against it; the grid carries the
     raster CRS in force (see :func:`_check_crs`)."""
-    if require_points_crs and points_crs is None:
+    if require_points_crs and points_crs is None and check_crs:
         raise ValueError("points_crs is required: the frame of x, y is never assumed "
-                         "to be the raster's")
+                         "to be the raster's unless check_crs=False is passed (expert use)")
     if height_kind is not None and height_kind not in ("ellipsoidal", "gravity"):
         raise ValueError(f"height_kind must be 'ellipsoidal' or 'gravity', got {height_kind!r}")
     grid = _Grid(r)
@@ -713,9 +713,11 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
 
     The same modes, checks and numbers as :func:`sample_raster` (it is the
     same code), for callers that hold millions of rows as arrays. ``x``,
-    ``y`` are 1-D arrays in ``points_crs``, which is REQUIRED and is checked
-    against the raster's CRS exactly as a GeoDataFrame's would be: it is
-    never assumed to equal the raster's.
+    ``y`` are 1-D arrays in ``points_crs``, which is checked against the
+    raster's CRS exactly as a GeoDataFrame's would be: it is never assumed to
+    equal the raster's. ``points_crs`` is a required argument. It may be
+    ``None`` only with ``check_crs=False``, which then takes the points to be
+    in the raster's CRS, with the same loud warning as any unchecked call.
 
     Returns ``{"value": array}``, one value per point, for ``'nearest'`` and
     ``'linear'``. Statistics over a neighborhood are :func:`sample_kernel`.
@@ -1538,8 +1540,8 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     the request. The window then spans more ground than asked, and
     ``window_x``, ``window_y`` say how much.
 
-    ``x``, ``y`` are 1-D arrays in ``points_crs`` (required, checked against
-    the raster's CRS as in :func:`sample_points`).
+    ``x``, ``y`` are 1-D arrays in ``points_crs``, checked against the
+    raster's CRS as in :func:`sample_points`.
     """
     x, y = _xy_arrays(x, y)
     length, k = _gradient_size(length, k)

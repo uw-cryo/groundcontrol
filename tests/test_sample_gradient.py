@@ -20,6 +20,7 @@ from groundcontrol import crs as gcrs
 from groundcontrol.sample import (
     horn_weights,
     sample_gradient,
+    sample_kernel,
     sample_points,
     sample_raster,
     window_gradient,
@@ -671,3 +672,27 @@ def test_window_extents_are_returned_with_nan_where_there_is_no_map(tmp_path):
                                 points_crs=pcrs, k=1, frame="grid", **kw)
         assert np.isnan(g["window_x"]).all() and np.isnan(g["window_y"]).all(), crs
         assert np.isfinite(g["dzdx"]).all(), crs
+
+
+def test_points_crs_may_be_none_only_with_check_crs_false(tmp_path):
+    """On a raster with no CRS, check_crs=False takes the points as in the raster's
+    frame, so points_crs=None is accepted there, with the unchecked-call warning,
+    by every function. With the check on, None still raises."""
+    x, y = _centers(20, 1.0)
+    nocrs = _write(tmp_path / "nocrs.tif", _plane(x, y), Affine(1, 0, X0, 0, -1, Y0 + 20),
+                   crs=None)
+    px, py = [X0 + 10.2], [Y0 + 10.3]
+    with pytest.warns(UserWarning, match="check_crs=False"):
+        g = sample_gradient(nocrs, px, py, points_crs=None, k=1, frame="grid", check_crs=False)
+    np.testing.assert_allclose(g["dzdx"], GX, rtol=1e-9)
+    with pytest.warns(UserWarning, match="check_crs=False"):
+        k = sample_kernel(nocrs, px, py, points_crs=None, shape="rectangle", length=3.0,
+                          width=3.0, azimuth=0.0, frame="grid", check_crs=False)
+    assert k["count"][0] == 16
+    with pytest.warns(UserWarning, match="check_crs=False"):
+        v = sample_points(nocrs, px, py, points_crs=None, check_crs=False)["value"]
+    np.testing.assert_allclose(v, _plane(np.array(px), np.array(py)), rtol=1e-12)
+    for call in (lambda: sample_gradient(nocrs, px, py, points_crs=None, k=1, frame="grid"),
+                 lambda: sample_points(nocrs, px, py, points_crs=None)):
+        with pytest.raises(ValueError, match="points_crs is required"):
+            call()

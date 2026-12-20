@@ -897,6 +897,184 @@ def _kernel_stats(Z, w, stats, min_valid_fraction, dx=None, dy=None):
 
 
 # ---------------------------------------------------------------------------
+# kernel weights: the exact fraction of each pixel inside the kernel
+# ---------------------------------------------------------------------------
+
+KERNEL_SHAPES = ("rectangle", "ellipse")
+
+#: a weight under this fraction of the kernel's largest weight is set to 0. It removes
+#: floating-point slivers on the pixel lattice (up to 5.3e-8 measured) and keeps every
+#: pixel of a kernel far smaller than a pixel.
+_WEIGHT_FLOOR = 1e-6
+
+
+def _kernel_frame(G, length, width, azimuth):
+    """Pixels per normalized kernel unit, ``(n, 2, 2)``.
+
+    ``G`` (n, 2, 2) maps a ground offset (east, north) to pixel offsets (col, row).
+    The kernel's length axis is ``u = (sin az, cos az)`` and its width axis
+    ``v = (cos az, -sin az)``, in the ground frame. Column 0 of the result is the
+    pixel offset of the point ``length / 2`` along ``u``, column 1 that of
+    ``width / 2`` along ``v``. The azimuth is reduced modulo 180 degrees: both
+    shapes are symmetric under a half turn."""
+    n = G.shape[0]
+    az = np.radians(np.mod(np.broadcast_to(np.asarray(azimuth, dtype="float64"), (n,)), 180.0))
+    R = np.empty((n, 2, 2))
+    R[:, 0, 0] = np.sin(az)
+    R[:, 1, 0] = np.cos(az)
+    R[:, 0, 1] = np.cos(az)
+    R[:, 1, 1] = -np.sin(az)
+    B = G @ R
+    B[:, :, 0] *= (np.broadcast_to(np.asarray(length, dtype="float64"), (n,)) / 2)[:, None]
+    B[:, :, 1] *= (np.broadcast_to(np.asarray(width, dtype="float64"), (n,)) / 2)[:, None]
+    return B
+
+
+def _kernel_reach(B, shape):
+    """Half-widths ``(kc, kr)`` in pixels of a window, centered on the containing
+    pixel, that holds the whole kernel: the ceiling of the kernel's half-extent
+    along each pixel axis."""
+    if shape == "rectangle":
+        hc = np.abs(B[:, 0, 0]) + np.abs(B[:, 0, 1])
+        hr = np.abs(B[:, 1, 0]) + np.abs(B[:, 1, 1])
+    else:
+        hc = np.hypot(B[:, 0, 0], B[:, 0, 1])
+        hr = np.hypot(B[:, 1, 0], B[:, 1, 1])
+    return np.ceil(hc).astype("int64"), np.ceil(hr).astype("int64")
+
+
+def _clip_halfplane(V, n, axis, sign):
+    """Sutherland-Hodgman clip of polygons ``V`` (P, m, 2) with ``n`` vertices each
+    against ``sign * V[..., axis] <= 1``."""
+    P, m, _ = V.shape
+    out = np.zeros((P, m + 1, 2))
+    cnt = np.zeros(P, dtype="int64")
+    rows = np.arange(P)
+    for j in range(m):
+        act = j < n
+        nxt = np.where(j + 1 < n, j + 1, 0)
+        a = V[rows, j]
+        b = V[rows, nxt]
+        da = sign * a[:, axis] - 1.0
+        db = sign * b[:, axis] - 1.0
+        ina = da <= 0
+        inb = db <= 0
+        e1 = act & ina
+        out[rows[e1], cnt[e1]] = a[e1]
+        cnt[e1] += 1
+        e2 = act & (ina != inb)
+        t = da[e2] / (da[e2] - db[e2])
+        out[rows[e2], cnt[e2]] = a[e2] + t[:, None] * (b[e2] - a[e2])
+        cnt[e2] += 1
+    return out, cnt
+
+
+def _polygon_area(V, n):
+    P, m, _ = V.shape
+    rows = np.arange(P)
+    s = np.zeros(P)
+    for j in range(m):
+        nxt = np.where(j + 1 < n, j + 1, 0)
+        a = V[rows, j]
+        b = V[rows, nxt]
+        s += np.where(j < n, a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], 0.0)
+    return 0.5 * np.abs(s)
+
+
+def _square_area(Q):
+    """Area of each quadrilateral ``Q`` (P, 4, 2) inside the square ``[-1, 1]^2``."""
+    V, n = Q, np.full(len(Q), 4)
+    for axis in (0, 1):
+        for sign in (1.0, -1.0):
+            V, n = _clip_halfplane(V, n, axis, sign)
+    return _polygon_area(V, n)
+
+
+def _angle(a, b):
+    return np.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], a[:, 0] * b[:, 0] + a[:, 1] * b[:, 1])
+
+
+def _circle_area(Q):
+    """Area of each polygon ``Q`` (P, m, 2) inside the unit circle: the sum over its
+    edges of the signed area of the circle within the triangle from the origin to
+    the edge. Each term is a sector, a triangle and a sector, split where the edge
+    crosses the circle."""
+    P, m, _ = Q.shape
+    tot = np.zeros(P)
+    for j in range(m):
+        p = Q[:, j]
+        q = Q[:, (j + 1) % m]
+        d = q - p
+        A = (d * d).sum(1)
+        Bq = 2 * (p * d).sum(1)
+        C = (p * p).sum(1) - 1.0
+        disc = Bq * Bq - 4 * A * C
+        ok = (disc > 0) & (A > 0)
+        sq = np.sqrt(np.where(ok, disc, 0.0))
+        A2 = np.where(ok, 2 * A, 1.0)
+        t1 = np.clip(np.where(ok, (-Bq - sq) / A2, 0.0), 0, 1)
+        t2 = np.clip(np.where(ok, (-Bq + sq) / A2, 0.0), 0, 1)
+        a = p + t1[:, None] * d
+        b = p + t2[:, None] * d
+        tot += 0.5 * (_angle(p, a) + (a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]) + _angle(b, q))
+    return np.abs(tot)
+
+
+def _kernel_weights(du, dv, B, shape, kc, kr):
+    """Exact weight of each pixel of a ``(2 kr + 1) x (2 kc + 1)`` window: the area of
+    the pixel inside the kernel over the pixel's area, before the floor.
+
+    ``du``, ``dv`` (n,): the point's position in its containing pixel, in pixels
+    from the low-index corner. ``B`` (n, 2, 2): from :func:`_kernel_frame`. Window
+    element ``[i, j]`` is the pixel at row offset ``i - kr`` and column offset
+    ``j - kc`` from the containing pixel. Each pixel maps to a parallelogram in
+    normalized kernel coordinates, where the kernel is the square ``[-1, 1]^2`` or
+    the unit circle. A rectangle's weight is the area of the parallelogram clipped
+    to the square (Sutherland-Hodgman). An ellipse's weight is the exact area of the
+    parallelogram inside the circle. Both are multiplied by ``|det B|``, the
+    pixel's area in normalized units inverted, and capped at 1."""
+    if shape not in KERNEL_SHAPES:
+        raise ValueError(f"shape must be one of {KERNEL_SHAPES}, got {shape!r}")
+    n = len(du)
+    det = B[:, 0, 0] * B[:, 1, 1] - B[:, 0, 1] * B[:, 1, 0]
+    Bi = np.empty_like(B)
+    Bi[:, 0, 0] = B[:, 1, 1] / det
+    Bi[:, 1, 1] = B[:, 0, 0] / det
+    Bi[:, 0, 1] = -B[:, 0, 1] / det
+    Bi[:, 1, 0] = -B[:, 1, 0] / det
+    cc = np.arange(-kc, kc + 2, dtype="float64")[None, None, :] - np.asarray(du)[:, None, None]
+    rr = np.arange(-kr, kr + 2, dtype="float64")[None, :, None] - np.asarray(dv)[:, None, None]
+    S = Bi[:, 0, 0, None, None] * cc + Bi[:, 0, 1, None, None] * rr
+    T = Bi[:, 1, 0, None, None] * cc + Bi[:, 1, 1, None, None] * rr
+
+    def corners(X):
+        return np.stack([X[:, :-1, :-1], X[:, :-1, 1:], X[:, 1:, 1:], X[:, 1:, :-1]], -1)
+
+    Sc, Tc = corners(S), corners(T)
+    if shape == "rectangle":
+        inside = ((np.abs(Sc) <= 1) & (np.abs(Tc) <= 1)).all(-1)
+    else:
+        inside = (Sc * Sc + Tc * Tc <= 1).all(-1)
+    outside = (Sc > 1).all(-1) | (Sc < -1).all(-1) | (Tc > 1).all(-1) | (Tc < -1).all(-1)
+    w = np.where(inside, 1.0, 0.0)
+    part = ~inside & ~outside
+    if part.any():
+        Q = np.stack([Sc[part], Tc[part]], -1)
+        area = _square_area(Q) if shape == "rectangle" else _circle_area(Q)
+        ii = np.nonzero(part)[0]
+        w[part] = np.minimum(1.0, area * np.abs(det[ii]))
+    return w.reshape(n, 2 * kr + 1, 2 * kc + 1)
+
+
+def _floor_weights(w):
+    """Set every weight under ``_WEIGHT_FLOOR`` times its kernel's largest weight to 0.
+    ``w`` is (n, ...) with one kernel per row."""
+    flat = w.reshape(len(w), -1)
+    wmax = flat.max(axis=1) if flat.shape[1] else np.zeros(len(w))
+    return np.where(flat < (_WEIGHT_FLOOR * wmax)[:, None], 0.0, flat).reshape(w.shape)
+
+
+# ---------------------------------------------------------------------------
 # windowed gradients: fixed windows about the
 # containing pixel, gathered for many points at once
 # ---------------------------------------------------------------------------

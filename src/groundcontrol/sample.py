@@ -527,10 +527,10 @@ def _mask_nodata(arr: np.ndarray, nodata) -> np.ndarray:
 
 
 #: a group read may take this many times the per-point window, per point, before it is
-#: split, and at least _MIN_CAP_PX pixels per point. For 41 x 41 windows on a 3000 x 3000
-#: raster with 4096-pixel blocks, a fixed 65,536 pixels per point read 10.7 times the
-#: pixels needed for 500 scattered points and 38.5 times for a 500-point diagonal track,
-#: each in one read; this rule reads 2.5 and 10.3 times.
+#: split, and at least _MIN_CAP_PX pixels per point. A cap that does not scale with the
+#: window reads many times the pixels the windows need for scattered points or a track,
+#: in one read; a cap of a few windows per point reads a small multiple of them
+#: (docs/sampling.md, "Reads and memory", gives measured ratios).
 _CAP_FACTOR = 4
 _MIN_CAP_PX = 4096
 

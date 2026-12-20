@@ -733,3 +733,47 @@ def test_min_and_max_ignore_window_pixels_with_zero_weight(tmp_path):
     block = z[r - 1:r + 2, c - 1:c + 2]
     assert k["count"][0] == 9
     assert k["min"][0] == block.min() and k["max"][0] == block.max()
+
+
+def test_scalar_arguments_reject_strings(tmp_path):
+    """A string where a number belongs raises the same ValueError as any other bad
+    value, not a numpy TypeError: k, length and radius."""
+    import geopandas as gpd
+    tif, *_ = _random_raster(tmp_path / "r.tif", UTM, -117.0, 36.1, 1.0, 1.0, 21)
+    with rasterio.open(tif) as ds:
+        x, y = (ds.bounds.left + ds.bounds.right) / 2, (ds.bounds.bottom + ds.bounds.top) / 2
+    for bad in ("3", True, [3]):
+        with pytest.raises(ValueError, match="k must be one whole number"):
+            sample_gradient(tif, [x], [y], points_crs=UTM, k=bad)
+    for bad in ("40", True, [40.0]):
+        with pytest.raises(ValueError, match="length must be one positive finite number"):
+            sample_gradient(tif, [x], [y], points_crs=UTM, length=bad)
+    gdf = gpd.GeoDataFrame(geometry=gpd.points_from_xy([x], [y]), crs=UTM)
+    for bad in ("3", True):
+        with pytest.raises(ValueError, match="radius must be a positive number"):
+            gs.sample_raster(gdf, tif, radius=bad)
+    assert sample_gradient(tif, [x], [y], points_crs=UTM, k=np.int64(2))["kx"][0] == 2
+    assert sample_gradient(tif, [x], [y], points_crs=UTM, k=3.0)["kx"][0] == 3
+
+
+def test_sizes_are_read_only_at_points_with_finite_coordinates(tmp_path):
+    """length and width, like azimuth, need to be valid only where the coordinates
+    are finite: a table row with NaN coordinates and NaN sizes gives count 0, and
+    the other rows match a call without it. A NaN size at a finite point raises."""
+    tif, z, T, xm, ym = _random_raster(tmp_path / "r.tif", UTM, -117.0, 36.1, 1.0, 1.0, 41)
+    x, y = np.array([xm, np.nan, xm + 3.3]), np.array([ym, np.nan, ym - 2.1])
+    for shape, az in (("rectangle", np.array([10.0, np.nan, 40.0])), ("ellipse", None)):
+        L = np.array([7.0, np.nan, 9.0])
+        Wd = L if az is None else np.array([5.0, np.nan, 6.0])
+        k = sample_kernel(tif, x, y, points_crs=UTM, shape=shape, length=L, width=Wd,
+                          azimuth=az, stats=("mean",))
+        keep = [0, 2]
+        ref = sample_kernel(tif, x[keep], y[keep], points_crs=UTM, shape=shape, length=L[keep],
+                            width=Wd[keep], azimuth=None if az is None else az[keep],
+                            stats=("mean",))
+        assert k["count"][1] == 0 and np.isnan(k["mean"][1])
+        np.testing.assert_array_equal(k["mean"][keep], ref["mean"])
+    with pytest.raises(ValueError, match="length must be finite and > 0 at every point with "
+                                         "finite coordinates"):
+        sample_kernel(tif, x[:1], y[:1], points_crs=UTM, shape="ellipse", length=np.nan,
+                      width=5.0, azimuth=0.0)

@@ -105,7 +105,8 @@ each point.
 - **Shape.** `shape="rectangle"` is `length` by `width`. `shape="ellipse"` has full axes
   `length` and `width`. A disc is an ellipse with `length == width`. `length` lies along
   `azimuth`. The azimuth is required except for a disc, and it is reduced modulo 180 degrees.
-  `length`, `width` and `azimuth` are scalars or one value per point.
+  `length`, `width` and `azimuth` are scalars or one value per point. They must be valid at
+  every point with finite coordinates, and they are not read at the other points.
 - **Frame.** With `frame="true"`, the default, lengths are meters on the ground and the
   azimuth is clockwise from true north. The kernel is mapped into the grid at each point by
   `crs.grid_jacobian` on a projected raster and by `crs.geographic_jacobian` on a degree

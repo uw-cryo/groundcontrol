@@ -49,6 +49,7 @@ nothing here reads them.
 from __future__ import annotations
 
 import logging
+import numbers
 import os
 import warnings
 from pathlib import Path
@@ -635,9 +636,14 @@ _RADIUS_STATS = ("median", "nmad", "mean")
 _RADIUS_MIN_PIXELS = 10
 
 
+def _real(v) -> bool:
+    """Whether ``v`` is one real number: not a string, an array, a bool or None."""
+    return isinstance(v, numbers.Real) and not isinstance(v, (bool, np.bool_))
+
+
 def _check_mode(method, radius) -> None:
     if radius is not None:
-        if not (np.isfinite(radius) and radius > 0):
+        if not (_real(radius) and np.isfinite(radius) and radius > 0):
             raise ValueError(f"radius must be a positive number, got {radius!r}")
         if method != "linear":  # non-default method + radius: ambiguous request
             raise ValueError(
@@ -1469,11 +1475,10 @@ def _gradient_size(length, k):
     if (length is None) == (k is None):
         raise ValueError("give exactly one of length and k")
     if k is not None:
-        if (isinstance(k, (bool, np.bool_)) or not np.isscalar(k) or not np.isfinite(k)
-                or int(k) != k or k < 1):
+        if not _real(k) or not np.isfinite(k) or int(k) != k or k < 1:
             raise ValueError(f"k must be one whole number of pixels, at least 1, got {k!r}")
         return None, int(k)
-    if not np.isscalar(length) or not (np.isfinite(length) and length > 0):
+    if not _real(length) or not (np.isfinite(length) and length > 0):
         raise ValueError(f"length must be one positive finite number, got {length!r}")
     return float(length), None
 
@@ -1652,12 +1657,14 @@ def _kernel_args(n, finite, shape, length, width, azimuth, min_valid_fraction):
         raise ValueError(f"shape must be one of {KERNEL_SHAPES}, got {shape!r}")
     L = _per_point("length", length, n)
     W = _per_point("width", width, n)
+    # like the azimuth, the sizes are read only at points with finite coordinates
     for name, v in (("length", L), ("width", W)):
-        if not (np.isfinite(v) & (v > 0)).all():
-            raise ValueError(f"{name} must be finite and > 0 at every point")
+        if not (np.isfinite(v[finite]) & (v[finite] > 0)).all():
+            raise ValueError(f"{name} must be finite and > 0 at every point with finite "
+                             "coordinates")
     disc = (shape == "ellipse") & (L == W)
     if azimuth is None:
-        if not disc.all():
+        if not disc[finite].all():
             raise ValueError("azimuth is required for a rectangle and for an ellipse whose "
                              "length and width differ")
         az = np.zeros(n)
@@ -1684,8 +1691,9 @@ def sample_kernel(r, x, y, *, points_crs, shape, length, width, azimuth=None,
     ``length`` lies along ``azimuth``, in degrees clockwise from true north with
     ``frame="true"`` and from grid +y with ``frame="grid"``. The azimuth is
     required except for a disc, and is reduced modulo 180 degrees. ``length``,
-    ``width`` and ``azimuth`` are scalars or one value per point. With
-    ``frame="true"`` (the default) lengths are ground meters and the kernel is
+    ``width`` and ``azimuth`` are scalars or one value per point. They must be
+    valid at every point with finite coordinates, and are not read at the
+    other points. With ``frame="true"`` (the default) lengths are ground meters and the kernel is
     mapped into the grid at each point by :func:`groundcontrol.crs.grid_jacobian`
     or :func:`groundcontrol.crs.geographic_jacobian`; this needs the raster's CRS.
     With ``frame="grid"`` lengths are CRS units; it is refused on a geographic

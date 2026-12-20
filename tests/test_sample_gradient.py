@@ -389,7 +389,7 @@ def test_bit_identical_to_an_independent_sampler_where_the_rules_agree(tmp_path,
 # true east and north against an independent oracle
 # ---------------------------------------------------------------------------
 
-from _sampling_helpers import enu_plane  # noqa: E402
+from _sampling_helpers import enu_plane, ground_pixel  # noqa: E402
 
 B_E, C_N = 0.21, -0.13          # the oracle plane: dz/d(true east), dz/d(true north)
 
@@ -447,18 +447,7 @@ def test_south_up_and_west_left_give_the_north_up_gradient(tmp_path, name, crs, 
 # the window: per-axis half-widths in ground meters (spec of sample_gradient)
 # ---------------------------------------------------------------------------
 
-def _oracle_ground_pixel(crs, x, y, a, e):
-    """Ground length in meters of one pixel step along grid x and along grid y,
-    as the geodesic between the two ends of the step centered on the point."""
-    crs = pyproj.CRS.from_user_input(crs)
-    to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs.to_2d(), always_xy=True)
-    geod = crs.get_geod()
-    out = []
-    for dx, dy in ((a / 2, 0.0), (0.0, e / 2)):
-        lo1, la1 = to_geo.transform(x - dx, y - dy)
-        lo2, la2 = to_geo.transform(x + dx, y + dy)
-        out.append(geod.inv(lo1, la1, lo2, la2)[2])
-    return out
+_oracle_ground_pixel = ground_pixel
 
 
 @pytest.mark.parametrize("name,crs,lon,lat", METER_GRIDS)

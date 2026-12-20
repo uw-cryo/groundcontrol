@@ -17,7 +17,7 @@ from rasterio.enums import Resampling
 from rasterio.transform import Affine
 
 from groundcontrol import sample as gs
-from groundcontrol.sample import sample_gradient, sample_points
+from groundcontrol.sample import sample_gradient, sample_kernel, sample_points
 
 UTM = "EPSG:32611"
 X0, Y0 = 560000.0, 4100000.0
@@ -59,12 +59,15 @@ def _pts(n=300, lo=-2.0, hi=82.0, seed=0):
 
 
 def _all(r, x, y, crs=UTM, **kw):
-    """Point and gradient results of one raster, as a dict of arrays."""
+    """Point, gradient and kernel results of one raster, as a dict of arrays."""
     out = {}
     for m in ("nearest", "linear"):
         out[m] = sample_points(r, x, y, points_crs=crs, method=m, **kw)["value"]
     g = sample_gradient(r, x, y, points_crs=crs, k=3, frame="grid", **kw)
     out.update({f"g_{k}": g[k] for k in ("dzdx", "dzdy", "count")})
+    kr = sample_kernel(r, x, y, points_crs=crs, shape="rectangle", length=6.0, width=3.0,
+                       azimuth=30.0, stats=("mean", "median"), min_valid_fraction=0.0, **kw)
+    out.update({f"k_{k}": v for k, v in kr.items()})
     return out
 
 
@@ -312,6 +315,10 @@ def test_per_dataset_mask_band_is_invalid(tmp_path):
     assert np.isnan(g["dzdx"][0]) and np.isfinite(g["dzdx"][1])
     lin = sample_points(str(p), x + 0.3, y + 0.2, points_crs=UTM)["value"]
     assert np.isnan(lin[0]) and np.isfinite(lin[1])
+    k = sample_kernel(str(p), x, y, points_crs=UTM, shape="ellipse", length=3.0, width=3.0)
+    assert k["count"].tolist() == [8, 9]
+    assert k["valid_fraction"][0] < 1.0 and k["valid_fraction"][1] == 1.0
+    assert np.isnan(k["mean"][0]) and np.isfinite(k["mean"][1])
 
 
 def test_declared_crs_stands_in_for_a_missing_one(tmp_path, caplog):
@@ -429,6 +436,10 @@ def test_ramps_show_no_half_pixel(tmp_path):
         g = sample_gradient(tif, x, y, points_crs=UTM, k=2, frame="grid")
         np.testing.assert_allclose(g["dzdx"], zx, atol=1e-9)
         np.testing.assert_allclose(g["dzdy"], zy, atol=1e-9)
+        k = sample_kernel(tif, x, y, points_crs=UTM, shape="ellipse", length=2.2, width=1.3,
+                          azimuth=40.0)
+        off = k["off_x"] if zx else k["off_y"]
+        np.testing.assert_allclose(k["mean"] - off - coord, 0.0, atol=1e-9)
 
 
 def test_origin_phase(tmp_path):

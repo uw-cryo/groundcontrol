@@ -1085,11 +1085,12 @@ _WINDOW_BYTES = 24e6
 _MAX_WINDOW_PX = 1_000_000
 
 
-def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int):
+def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int, px_bytes: int = 8):
     """Yield ``(idx, Z)``: for the points ``idx`` (a subset of the indices ``pts``),
     the ``(len(idx), 2ky+1, 2kx+1)`` stack of windows centered on their containing
     pixels, rows and columns in stored order, NaN for invalid pixels and for pixels
-    beyond the raster's edge."""
+    beyond the raster's edge. ``px_bytes`` is the memory the caller's work on a
+    stack takes per pixel; a stack is kept under ``_WINDOW_BYTES`` by it."""
     ny, nx = 2 * ky + 1, 2 * kx + 1
     if ny * nx > _MAX_WINDOW_PX:
         raise ValueError(f"a {ny} x {nx} pixel window per point is over the {_MAX_WINDOW_PX} "
@@ -1097,7 +1098,7 @@ def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int):
                          "pixel size")
     offr = np.arange(-ky, ky + 1)
     offc = np.arange(-kx, kx + 1)
-    step = max(1, int(_WINDOW_BYTES // (8 * ny * nx)))
+    step = max(1, int(_WINDOW_BYTES // (px_bytes * ny * nx)))
     if len(pts) == 0:
         return
     for idx, rr0, rr1, cc0, cc1 in _point_windows(row, col, np.asarray(pts), ky, kx,
@@ -1467,4 +1468,139 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     if kind != "none" and (A is not None or not pin.size):
         out["window_x"] = wx
         out["window_y"] = wy
+    return out
+
+
+# ---------------------------------------------------------------------------
+# sample_kernel: statistics over a rectangle or an ellipse of stated size
+# ---------------------------------------------------------------------------
+
+#: memory per window pixel of the kernel weights and statistics (corner arrays,
+#: clipping and the sort of the median)
+_KERNEL_PX_BYTES = 320
+
+
+def _per_point(name, v, n):
+    a = np.asarray(v, dtype="float64")
+    if a.ndim == 0:
+        return np.full(n, float(a))
+    if a.shape != (n,):
+        raise ValueError(f"{name} must be a scalar or one value per point ({n}), got shape "
+                         f"{a.shape}")
+    return a.copy()
+
+
+def _kernel_args(n, finite, shape, length, width, azimuth, min_valid_fraction):
+    if shape not in KERNEL_SHAPES:
+        raise ValueError(f"shape must be one of {KERNEL_SHAPES}, got {shape!r}")
+    L = _per_point("length", length, n)
+    W = _per_point("width", width, n)
+    for name, v in (("length", L), ("width", W)):
+        if not (np.isfinite(v) & (v > 0)).all():
+            raise ValueError(f"{name} must be finite and > 0 at every point")
+    disc = (shape == "ellipse") & (L == W)
+    if azimuth is None:
+        if not disc.all():
+            raise ValueError("azimuth is required for a rectangle and for an ellipse whose "
+                             "length and width differ")
+        az = np.zeros(n)
+    else:
+        az = _per_point("azimuth", azimuth, n)
+        if not np.isfinite(az[finite]).all():
+            raise ValueError("azimuth must be finite at every point with finite coordinates")
+    # a disc has no direction: its weights do not depend on the azimuth given
+    az = np.where(disc, 0.0, az)
+    mvf = float(min_valid_fraction)
+    if not 0.0 <= mvf <= 1.0:
+        raise ValueError(f"min_valid_fraction must be in [0, 1], got {min_valid_fraction!r}")
+    return L, W, az, mvf
+
+
+def sample_kernel(r, x, y, *, points_crs, shape, length, width, azimuth=None,
+                  stats=("mean",), min_valid_fraction: float = 1.0, frame: str = "true",
+                  block: int = 4096, check_crs: bool = True, declared_crs=None,
+                  height_kind=None, allow_vertical_mismatch: bool = False) -> dict:
+    """Statistics of the raster over a rectangle or an ellipse centered on each point.
+
+    ``shape`` is ``"rectangle"`` (``length`` x ``width``) or ``"ellipse"`` (full
+    axes ``length`` and ``width``); a disc is an ellipse with ``length == width``.
+    ``length`` lies along ``azimuth``, in degrees clockwise from true north with
+    ``frame="true"`` and from grid +y with ``frame="grid"``. The azimuth is
+    required except for a disc, and is reduced modulo 180 degrees. ``length``,
+    ``width`` and ``azimuth`` are scalars or one value per point. With
+    ``frame="true"`` (the default) lengths are ground meters and the kernel is
+    mapped into the grid at each point by :func:`groundcontrol.crs.grid_jacobian`
+    or :func:`groundcontrol.crs.geographic_jacobian`; this needs the raster's CRS.
+    With ``frame="grid"`` lengths are CRS units; it is refused on a geographic
+    raster.
+
+    Each pixel's weight is the exact fraction of its area inside the kernel. A
+    weight under 1e-6 of the kernel's largest is set to 0. The kernel never
+    grows to reach a pixel center, so a kernel smaller than a pixel takes the 1
+    to 4 pixels it overlaps. Native resolution only: nothing is resampled.
+
+    Returns a dict of arrays, one value per point:
+
+    - ``count``: valid pixels with positive weight.
+    - ``valid_fraction``: exactly 1.0 when no pixel with positive weight is
+      invalid. Otherwise the weight of the valid pixels over the weight of all,
+      below 1, and 0.0 with no valid pixel. Nodata, non-finite values, a
+      file's mask band and pixels beyond the raster's edge are invalid.
+    - ``off_x``, ``off_y``: the weighted mean of the valid pixel centers minus
+      the point, along grid +x and +y in CRS units. ``mean - dzdx off_x - dzdy
+      off_y`` corrects a mean to the point on a plane, with ``dzdx``, ``dzdy``
+      from :func:`sample_gradient`. The offsets are never applied here.
+    - one array per name in ``stats``, from ``"mean"``, ``"median"``,
+      ``"stdev"``, ``"nmad"``, ``"min"``, ``"max"``: weighted, with ``stdev``
+      the population form, ``nmad`` 1.4826 times the weighted median absolute
+      deviation, and ``min``, ``max`` unweighted. A statistic is NaN unless
+      ``count >= 1`` and ``valid_fraction >= min_valid_fraction``. The default
+      1.0 returns full kernels only.
+
+    A point outside the raster, or with non-finite coordinates, gets ``count``
+    0, ``valid_fraction`` 0.0 and NaN. ``x``, ``y`` are 1-D arrays in
+    ``points_crs``, checked against the raster's CRS as in :func:`sample_points`.
+    """
+    x, y = _xy_arrays(x, y)
+    n = x.size
+    stats = _check_stats(stats)
+    L, Wd, az, mvf = _kernel_args(n, np.isfinite(x) & np.isfinite(y), shape, length, width,
+                                  azimuth, min_valid_fraction)
+    grid = _open_checked(r, points_crs, check_crs, declared_crs, height_kind,
+                         allow_vertical_mismatch)
+    out = {"count": np.zeros(n, dtype="int64"), "valid_fraction": np.zeros(n),
+           "off_x": np.full(n, np.nan), "off_y": np.full(n, np.nan)}
+    for name in stats:
+        out[name] = np.full(n, np.nan)
+    try:
+        kind = _check_frame(frame, grid.crs)
+        grid.require_steps()
+        row, col, du, dv, inb = grid.index(x, y)
+        pin = np.where(inb)[0]
+        if not pin.size:
+            return out
+        if frame == "true":
+            A = _local_map(grid.crs, kind, x[pin], y[pin])
+        else:
+            A = np.broadcast_to(np.eye(2), (pin.size, 2, 2))
+        G = A / np.array([grid.a, grid.e])[None, :, None]
+        Bk = _kernel_frame(G, L[pin], Wd[pin], az[pin])
+        kc, kr = _kernel_reach(Bk, shape)
+        pos = np.full(n, -1)
+        pos[pin] = np.arange(pin.size)
+        for kcv, krv in sorted(set(zip(kc.tolist(), kr.tolist()))):
+            sel = pin[(kc == kcv) & (kr == krv)]
+            for idx, Z in _gather(grid, row, col, sel, kcv, krv, block, _KERNEL_PX_BYTES):
+                w = _floor_weights(_kernel_weights(du[idx], dv[idx], Bk[pos[idx]], shape,
+                                                   kcv, krv))
+                m = len(idx)
+                jc = np.arange(-kcv, kcv + 1)[None, None, :] + 0.5 - du[idx][:, None, None]
+                ir = np.arange(-krv, krv + 1)[None, :, None] + 0.5 - dv[idx][:, None, None]
+                dx = np.broadcast_to(jc * grid.a, w.shape).reshape(m, -1)
+                dy = np.broadcast_to(ir * grid.e, w.shape).reshape(m, -1)
+                res = _kernel_stats(Z.reshape(m, -1), w.reshape(m, -1), stats, mvf, dx, dy)
+                for key, v in res.items():
+                    out[key][idx] = v
+    finally:
+        grid.close()
     return out

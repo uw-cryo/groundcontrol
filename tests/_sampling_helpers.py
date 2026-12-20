@@ -121,3 +121,17 @@ def geod_ellipse_ring(crs, x, y, length, width, azimuth, n=4096):
     bearing = np.degrees(np.arctan2(e, nn))
     lo, la, _ = geod.fwd(np.full(n, lon), np.full(n, lat), bearing, dist)
     return np.column_stack(back.transform(lo, la))
+
+
+def ground_pixel(crs, x, y, a, e):
+    """Ground length in meters of one pixel step along grid x and along grid y,
+    as the geodesic between the two ends of the step centered on the point."""
+    crs = pyproj.CRS.from_user_input(crs)
+    to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs.to_2d(), always_xy=True)
+    geod = crs.get_geod()
+    out = []
+    for dx, dy in ((a / 2, 0.0), (0.0, e / 2)):
+        lo1, la1 = to_geo.transform(x - dx, y - dy)
+        lo2, la2 = to_geo.transform(x + dx, y + dy)
+        out.append(geod.inv(lo1, la1, lo2, la2)[2])
+    return out

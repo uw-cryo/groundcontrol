@@ -1675,8 +1675,9 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
             for idx, Z in _gather(grid, row, col, sel, kxv, kyv, block):
                 g_x, g_y, c = window_gradient(Z, grid.a, grid.e)
                 npx = Z.shape[1] * Z.shape[2]
-                # a count test, so the default keeps exactly the full windows
-                keep = c >= int(np.ceil(mvf * npx - 1e-9))
+                # the fraction itself against the threshold, as sample_kernel does; c / npx
+                # is exactly 1.0 only for a full window, so the default keeps exactly those
+                keep = c / npx >= mvf
                 gxo[idx] = np.where(keep, g_x, np.nan)
                 gyo[idx] = np.where(keep, g_y, np.nan)
                 count[idx] = c

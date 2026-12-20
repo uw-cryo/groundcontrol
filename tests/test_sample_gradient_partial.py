@@ -55,6 +55,10 @@ def test_threshold_is_a_count_test_at_the_boundary(tmp_path):
     above = sample_gradient(p, x, y, points_crs=UTM, k=2, frame="grid", min_valid_fraction=0.89)
     assert np.isfinite(at["dzdx"][0])
     assert np.isnan(above["dzdx"][0]) and above["count"][0] == 22
+    # a threshold a hair above the boundary needs 23 pixels, so 22 are refused
+    hair = sample_gradient(p, x, y, points_crs=UTM, k=2, frame="grid",
+                           min_valid_fraction=22 / 25 + 1e-11)
+    assert np.isnan(hair["dzdx"][0]) and hair["valid_fraction"][0] == 22 / 25
 
 
 def test_partial_window_equals_window_gradient(tmp_path):

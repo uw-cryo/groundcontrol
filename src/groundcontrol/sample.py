@@ -1287,10 +1287,12 @@ def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
     return w
 
 
-def _constant_windows(Z):
+def _constant_windows(Z, valid=None):
     """For each window of ``Z`` (m, rows, cols): True where it has a valid pixel and
-    every valid pixel holds the same value."""
-    valid = np.isfinite(Z)
+    every valid pixel holds the same value. ``valid`` is ``np.isfinite(Z)`` where the
+    caller already has it."""
+    if valid is None:
+        valid = np.isfinite(Z)
     ax = (1, 2)
     return (valid.any(axis=ax)
             & (np.where(valid, Z, -np.inf).max(axis=ax) == np.where(valid, Z, np.inf).min(axis=ax)))
@@ -1323,6 +1325,12 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     exactly 0 for both, whatever the height dtype. This function fits partial windows;
     :func:`sample_gradient` applies its ``min_valid_fraction`` rule on top of it.
     """
+    return _window_gradient(Z, pixel_x, pixel_y, weights)[:3]
+
+
+def _window_gradient(Z, pixel_x, pixel_y, weights=None):
+    """:func:`window_gradient`, and as a fourth value which windows are constant
+    (:func:`_constant_windows`), so that the stack is scanned for that once."""
     Z = np.asarray(Z, dtype="float64")
     single = Z.ndim == 2
     if single:
@@ -1368,13 +1376,14 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     # 0. The sums above give that only when they are exact (Float32 or integer
     # heights); with Float64 heights they leave about 1e-15, which a caller reads as
     # a slope with an aspect. Set only where a gradient was determined.
-    flat = _constant_windows(Z) & np.isfinite(gc) & np.isfinite(gr)
+    const = _constant_windows(Z, valid)
+    flat = const & np.isfinite(gc) & np.isfinite(gr)
     gc[flat] = 0.0
     gr[flat] = 0.0
     count = valid.sum(axis=ax).astype("int64")
     if single:
-        return gc[0], gr[0], count[0]
-    return gc, gr, count
+        return gc[0], gr[0], count[0], const[0]
+    return gc, gr, count, const
 
 
 def _slope_aspect(g_east, g_north):
@@ -1703,7 +1712,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         for kxv, kyv in sorted(set(zip(kx[pin].tolist(), ky[pin].tolist()))):
             sel = pin[(kx[pin] == kxv) & (ky[pin] == kyv)]
             for idx, Z in _gather(grid, row, col, sel, kxv, kyv, block):
-                g_x, g_y, c = window_gradient(Z, grid.a, grid.e)
+                g_x, g_y, c, flat = _window_gradient(Z, grid.a, grid.e)
                 npx = Z.shape[1] * Z.shape[2]
                 # the fraction itself against the threshold, as sample_kernel does; c / npx
                 # is exactly 1.0 only for a full window, so the default keeps exactly those
@@ -1712,7 +1721,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
                 gyo[idx] = np.where(keep, g_y, np.nan)
                 count[idx] = c
                 vfo[idx] = c / npx
-                const[idx] = _constant_windows(Z)
+                const[idx] = flat
     finally:
         grid.close()
     out = {"dzdx": gxo, "dzdy": gyo}

@@ -216,8 +216,10 @@ fine scales than a lidar terrain model.
 
 ### Point modes
 
-- On a raster path, `method="linear"` returns the same numbers as version 0.5, bit for bit.
-  A comparison of 20,000 points on rasters of 0.5, 1, 3 and 30 m pixels found no difference.
+- On a raster path, `method="linear"` returns the same numbers as version 0.5. A comparison
+  of 20,000 points on rasters of 0.5, 1, 3 and 30 m pixels found them equal bit for bit. On a
+  raster whose pixel size is not a round number, the two versions can differ by floating-point
+  rounding. The largest difference found on a 1.7409 m grid was 1.2e-10 m.
 - `method="nearest"` at a point exactly on a pixel edge now takes the containing pixel by the
   index rule above. Version 0.5 took a neighbor by a tie rule.
 - On an in-memory array, `method="nearest"` now gives NaN at a point exactly on an edge that

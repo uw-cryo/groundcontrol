@@ -184,6 +184,59 @@ def test_dataarray_rule_rows(tmp_path):
     assert np.isfinite(sample_points(rep, *q, points_crs="EPSG:32610")["value"]).all()
 
 
+def test_lazy_array_own_nodata_is_missing(tmp_path):
+    """A lazy array read from its file keeps its own nodata: a value the array
+    declares as nodata, which the file does not, is missing data in the result,
+    with and without dask. The other point keeps its value."""
+    T, xc, yc = _grid(40, 1.0)
+    z = _surface(xc, yc)
+    z[10, 10] = 1234.0
+    tif = _write(tmp_path / "own.tif", z, T, nodata=-9999.0)
+    x, y = np.array([xc[10, 10], xc[20, 20]]), np.array([yc[10, 10], yc[20, 20]])
+    arrays = [rioxarray.open_rasterio(tif).rio.write_nodata(1234.0)]
+    try:
+        import dask  # noqa: F401
+        arrays.append(rioxarray.open_rasterio(tif, chunks=True).rio.write_nodata(1234.0))
+    except ImportError:
+        pass
+    for d in arrays:
+        assert not gs._in_memory(d) and d.rio.nodata == 1234.0
+        v = sample_points(d, x, y, points_crs=UTM, method="nearest")["value"]
+        assert np.isnan(v[0]) and v[1] == z[20, 20]
+    assert sample_points(tif, x, y, points_crs=UTM, method="nearest")["value"][0] == 1234.0
+
+
+def test_in_memory_array_nodata_is_missing(tmp_path):
+    """An in-memory array's own nodata is missing data, for a loaded array and for
+    a hand-built one, in points and kernels alike."""
+    T, xc, yc = _grid(40, 1.0)
+    z = _surface(xc, yc)
+    z[10, 10] = 1234.0
+    loaded = rioxarray.open_rasterio(_write(tmp_path / "m.tif", z, T)).squeeze(
+        "band", drop=True).load().rio.write_nodata(1234.0)
+    hand = xr.DataArray(z, dims=("y", "x"), coords={"y": yc[:, 0], "x": xc[0]})
+    hand = hand.rio.write_crs(UTM).rio.write_nodata(1234.0)
+    x, y = np.array([xc[10, 10], xc[20, 20]]), np.array([yc[10, 10], yc[20, 20]])
+    for d in (loaded, hand):
+        assert gs._in_memory(d)
+        v = sample_points(d, x, y, points_crs=UTM, method="nearest")["value"]
+        assert np.isnan(v[0]) and v[1] == z[20, 20]
+        k = sample_kernel(d, x, y, points_crs=UTM, shape="ellipse", length=1.0, width=1.0,
+                          min_valid_fraction=0.0)
+        assert k["count"].tolist() == [0, 1] and k["valid_fraction"][0] == 0.0
+
+
+def test_lazy_array_with_another_crs_raises(tmp_path):
+    """A lazy array whose CRS was rewritten after the open is not the file: the
+    sampler raises rather than read the file under the array's CRS."""
+    tif = _tif(tmp_path)
+    for d in (rioxarray.open_rasterio(tif).rio.write_crs("EPSG:32612"),
+              rioxarray.open_rasterio(tif).squeeze("band", drop=True).rio.write_crs("EPSG:32612")):
+        assert not gs._in_memory(d)
+        with pytest.raises(ValueError, match="its CRS EPSG:32612 is not the file's EPSG:32611"):
+            sample_points(d, [X0 + 5.5], [Y0 + 5.5], points_crs=UTM)
+
+
 def _plus_100_assigned(d):
     d = d.copy()
     d.data = d.data + 100.0

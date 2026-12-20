@@ -713,3 +713,23 @@ def test_reader_rows_hold_for_the_kernel(tmp_path):
                     Affine(1.0, 0.1, 500000.0, 0.0, -1.0, 4000041.0), UTM)
     with pytest.raises(NotImplementedError):
         sample_kernel(rot, x, y, **kw)
+
+
+def test_min_and_max_ignore_window_pixels_with_zero_weight(tmp_path):
+    """A disc of diameter 3 pixels at a pixel center reads a 5 x 5 window, but only
+    the central 3 x 3 pixels overlap it. Extreme values in the window's corners
+    and edge midpoints have weight 0 and change neither min nor max."""
+    n = 21
+    T = Affine(1.0, 0, 500000.0, 0, -1.0, 4100000.0 + n)
+    z = 1000.0 + np.arange(n)[None, :] + 10.0 * np.arange(n)[:, None]
+    r, c = 10, 10
+    for dr, dc, v in ((-2, -2, 9999.0), (2, 2, -9999.0), (-2, 2, 9999.0), (2, -2, -9999.0),
+                      (0, 2, 8888.0), (0, -2, -8888.0), (2, 0, 8888.0), (-2, 0, -8888.0)):
+        z[r + dr, c + dc] = v
+    tif = write_tif(tmp_path / "corners.tif", z, T, UTM)
+    x, y = np.array([T.c + c + 0.5]), np.array([T.f - r - 0.5])
+    k = sample_kernel(tif, x, y, points_crs=UTM, shape="ellipse", length=3.0, width=3.0,
+                      frame="grid", stats=("min", "max"))
+    block = z[r - 1:r + 2, c - 1:c + 2]
+    assert k["count"][0] == 9
+    assert k["min"][0] == block.min() and k["max"][0] == block.max()

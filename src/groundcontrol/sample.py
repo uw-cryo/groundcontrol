@@ -1282,6 +1282,15 @@ def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
     return w
 
 
+def _constant_windows(Z):
+    """For each window of ``Z`` (m, rows, cols): True where it has a valid pixel and
+    every valid pixel holds the same value."""
+    valid = np.isfinite(Z)
+    ax = (1, 2)
+    return (valid.any(axis=ax)
+            & (np.where(valid, Z, -np.inf).max(axis=ax) == np.where(valid, Z, np.inf).min(axis=ax)))
+
+
 def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     """Gradient of the weighted least-squares plane through each window.
 
@@ -1354,8 +1363,7 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     # 0. The sums above give that only when they are exact (Float32 or integer
     # heights); with Float64 heights they leave about 1e-15, which a caller reads as
     # a slope with an aspect. Set only where a gradient was determined.
-    flat = (np.where(valid, Z, -np.inf).max(axis=ax) == np.where(valid, Z, np.inf).min(axis=ax))
-    flat &= np.isfinite(gc) & np.isfinite(gr)
+    flat = _constant_windows(Z) & np.isfinite(gc) & np.isfinite(gr)
     gc[flat] = 0.0
     gr[flat] = 0.0
     count = valid.sum(axis=ax).astype("int64")
@@ -1610,6 +1618,13 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
       the scale factor.
     - ``count``, ``valid_fraction``: the valid pixels in the window, and their
       share of its ``(2 ky + 1) (2 kx + 1)`` pixels.
+    - ``constant``: True where the window has a valid pixel and every valid pixel
+      holds the same value, whatever ``min_valid_fraction`` is. Such a window has
+      gradient and slope exactly 0 and aspect NaN wherever a gradient is
+      returned. In a lidar DEM it usually marks a hydro-flattened surface, an
+      assigned level and not a measured one. A slope of exactly 0 is not the
+      same test: on integer heights a window that is not constant can also sum
+      to exactly 0.
     - ``kx``, ``ky``: the half-widths used.
     - ``window_x``, ``window_y``: the ground extent in meters of the pixels
       used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are always returned,
@@ -1633,6 +1648,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     grid = _open_checked(r, points_crs, check_crs, declared_crs)
     n = x.size
     vfo = np.zeros(n)
+    const = np.zeros(n, dtype=bool)
     gxo = np.full(n, np.nan)
     gyo = np.full(n, np.nan)
     count = np.zeros(n, dtype="int64")
@@ -1691,6 +1707,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
                 gyo[idx] = np.where(keep, g_y, np.nan)
                 count[idx] = c
                 vfo[idx] = c / npx
+                const[idx] = _constant_windows(Z)
     finally:
         grid.close()
     out = {"dzdx": gxo, "dzdy": gyo}
@@ -1713,6 +1730,7 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         out["slope_true"], out["aspect_true"] = _slope_aspect(ge, gn)
     out["count"] = count
     out["valid_fraction"] = vfo
+    out["constant"] = const
     out["kx"] = kx
     out["ky"] = ky
     out["window_x"] = wx

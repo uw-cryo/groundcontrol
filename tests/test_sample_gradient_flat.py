@@ -62,3 +62,36 @@ def test_sample_gradient_on_a_flat_float64_raster(tmp_path):
         assert (g[key][:2] == 0.0).all(), key
     assert np.isnan(g["aspect_grid"][:2]).all() and np.isnan(g["aspect_true"][:2]).all()
     assert g["slope_true"][2] > 5.0 and np.isfinite(g["aspect_true"][2])
+
+
+def test_constant_flag(tmp_path):
+    z = np.full((60, 60), 1234.5678901234567)
+    z[:, 30:] += 0.1 * np.arange(30)[None, :]
+    z[10:13, 5:8] = -9999.0                         # a void inside the flat half
+    p = str(tmp_path / "flat.tif")
+    with rasterio.open(p, "w", driver="GTiff", height=60, width=60, count=1, dtype="float64",
+                       crs=UTM, nodata=-9999.0,
+                       transform=from_origin(500000.0, 4100000.0, 1.0, 1.0)) as d:
+        d.write(z, 1)
+    # flat and full; flat beside the void; sloping; outside the raster
+    x = np.array([500012.5, 500008.5, 500045.5, 499990.0])
+    y = np.array([4099960.5, 4099988.5, 4099970.5, 4099970.5])
+    full = sample_gradient(p, x, y, points_crs=UTM, length=5.0)
+    assert full["constant"].tolist() == [True, True, False, False]
+    assert full["slope_true"][0] == 0.0 and np.isnan(full["slope_true"][1])   # full-window rule
+    part = sample_gradient(p, x, y, points_crs=UTM, length=5.0, min_valid_fraction=0.5)
+    assert part["constant"].tolist() == [True, True, False, False]
+    assert part["slope_true"][1] == 0.0 and np.isnan(part["aspect_true"][1])
+    assert part["count"][3] == 0
+
+
+def test_integer_window_can_have_zero_slope_without_being_constant(tmp_path):
+    z = np.zeros((9, 9), dtype="int16")
+    z[4, 4] = 7                                     # a spike at the center, weight 0
+    z[3, 3] = z[5, 5] = z[3, 5] = z[5, 3] = 2       # symmetric about the center
+    p = str(tmp_path / "int.tif")
+    with rasterio.open(p, "w", driver="GTiff", height=9, width=9, count=1, dtype="int16",
+                       crs=UTM, transform=from_origin(500000.0, 4100000.0, 1.0, 1.0)) as d:
+        d.write(z, 1)
+    g = sample_gradient(p, [500004.5], [4099995.5], points_crs=UTM, k=1, frame="grid")
+    assert g["dzdx"][0] == 0.0 and g["dzdy"][0] == 0.0 and not g["constant"][0]

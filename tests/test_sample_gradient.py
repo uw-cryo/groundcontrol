@@ -640,3 +640,34 @@ def test_true_gradient_on_degree_rasters(tmp_path, lat, arcsec):
                         k=2)
     np.testing.assert_allclose(g["dzde"], B_E, rtol=1e-6)
     np.testing.assert_allclose(g["dzdn"], C_N, rtol=1e-6)
+
+
+def test_window_extents_are_returned_with_nan_where_there_is_no_map(tmp_path):
+    """frame="grid" needs no local map for the gradient. window_x and window_y are
+    returned for every call, NaN only at the points without a map: a point 0.2 m
+    from the pole of a polar stereographic grid, every point of a raster with no
+    CRS, on a non-Greenwich prime meridian or with west and south axes. A point
+    with a map keeps the extent it has in a call of its own."""
+    z = np.zeros((60, 60))
+    polar = _write(tmp_path / "polar.tif", z, Affine(100.0, 0, -3000.0, 0, -100.0, 3000.0),
+                   crs="EPSG:3413")
+    far, near = (2500.0, 0.0), (0.2, 0.0)
+    alone = sample_gradient(polar, [far[0]], [far[1]], points_crs="EPSG:3413", k=1,
+                            frame="grid")
+    both = sample_gradient(polar, [far[0], near[0]], [far[1], near[1]], points_crs="EPSG:3413",
+                           k=1, frame="grid")
+    assert np.isfinite(alone["window_x"][0]) and np.isfinite(alone["window_y"][0])
+    assert both["window_x"][0] == alone["window_x"][0]
+    assert both["window_y"][0] == alone["window_y"][0]
+    assert np.isnan(both["window_x"][1]) and np.isnan(both["window_y"][1])
+    assert np.isfinite(both["dzdx"]).all()
+    T = Affine(1, 0, X0, 0, -1, Y0 + 20)
+    for crs, pcrs, kw in ((None, UTM, {"check_crs": False}), ("EPSG:27572", "EPSG:27572", {}),
+                          ("EPSG:22275", "EPSG:22275", {})):
+        tif = _write(tmp_path / "w.tif", np.zeros((20, 20)), T, crs=crs)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            g = sample_gradient(tif, [X0 + 10.2, X0 + 5.5], [Y0 + 10.3, Y0 + 5.5],
+                                points_crs=pcrs, k=1, frame="grid", **kw)
+        assert np.isnan(g["window_x"]).all() and np.isnan(g["window_y"]).all(), crs
+        assert np.isfinite(g["dzdx"]).all(), crs

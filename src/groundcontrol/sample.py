@@ -1392,6 +1392,46 @@ def _local_map(crs, kind, x, y, radius: bool = False):
     return geographic_jacobian(h, x * deg_per_unit, y * deg_per_unit)
 
 
+def _map_where_defined(crs, x, y):
+    """The local map of :func:`_local_map` at each point of a projected raster, NaN
+    where the package has none: for every point when the CRS itself is refused,
+    and for each point the map refuses (one near a pole, or outside the
+    projection's domain). For the window extents of ``frame="grid"``, which need
+    no map to compute the gradient."""
+    nan = np.full(x.shape + (2, 2), np.nan)
+    try:
+        return _local_map(crs, "projected", x, y)
+    except NotImplementedError as err:
+        logger.info("sample_gradient(frame='grid'): window_x, window_y are NaN: %s", err)
+        return nan
+    except ValueError:
+        pass
+    # a refusal of the CRS itself is the same at every point: test the point nearest
+    # the equator alone before splitting the points into halves
+    h = horizontal_2d(crs)
+    with np.errstate(invalid="ignore"):
+        lat = np.abs(np.asarray(pyproj.Transformer.from_crs(
+            h, h.geodetic_crs.to_2d(), always_xy=True).transform(x, y)[1], dtype="float64"))
+    lat[~np.isfinite(lat)] = np.inf
+    i = int(np.argmin(lat))
+    try:
+        _local_map(crs, "projected", x[i:i + 1], y[i:i + 1])
+    except ValueError as err:
+        logger.info("sample_gradient(frame='grid'): window_x, window_y are NaN: %s", err)
+        return nan
+    return _map_by_halves(crs, x, y)
+
+
+def _map_by_halves(crs, x, y):
+    try:
+        return _local_map(crs, "projected", x, y)
+    except ValueError:
+        if x.size == 1:
+            return np.full((1, 2, 2), np.nan)
+    m = x.size // 2
+    return np.concatenate([_map_by_halves(crs, x[:m], y[:m]), _map_by_halves(crs, x[m:], y[m:])])
+
+
 def _height_factor(crs) -> float:
     """Meters per unit of the raster's heights (:func:`groundcontrol.assess.height_unit_factor`).
     A CRS with no height axis is taken as meters, and that is logged."""
@@ -1488,9 +1528,10 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     - ``count``: the valid pixels in the window.
     - ``kx``, ``ky``: the half-widths used.
     - ``window_x``, ``window_y``: the ground extent in meters of the pixels
-      used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are present when the
-      raster has a CRS. With ``frame="grid"`` they are left out, and that is
-      logged, where the package has no local map for the CRS.
+      used, ``(2 kx + 1) gx`` and ``(2 ky + 1) gy``. They are always returned,
+      and are NaN at a point where the package has no local map: on a raster
+      with no CRS, and with ``frame="grid"`` where the CRS or the point has no
+      map, such as a point very near a pole.
 
     With ``length``, a ``UserWarning`` is raised once per call where a window
     exceeds ``1.5 * (1 + EPS_K)`` times the request, compared in the units of
@@ -1517,13 +1558,10 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
         pin = np.where(inb)[0]
         A = None
         if pin.size and kind != "none":
-            try:
+            if frame == "true":
                 A = _local_map(grid.crs, kind, x[pin], y[pin])
-            except (NotImplementedError, ValueError) as err:
-                if frame == "true":
-                    raise
-                logger.info("sample_gradient(frame='grid'): window_x, window_y left out: %s",
-                            err)
+            else:
+                A = _map_where_defined(grid.crs, x[pin], y[pin])
         if A is not None:
             gpx, gpy = _ground_pixel(A, grid.a, grid.e)
         if k is not None:
@@ -1583,9 +1621,8 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
     out["count"] = count
     out["kx"] = kx
     out["ky"] = ky
-    if kind != "none" and (A is not None or not pin.size):
-        out["window_x"] = wx
-        out["window_y"] = wy
+    out["window_x"] = wx
+    out["window_y"] = wy
     return out
 
 

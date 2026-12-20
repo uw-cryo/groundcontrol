@@ -226,7 +226,10 @@ pixel by the index rule above, where version 0.5 took a neighbor by a tie rule.
   Aspect is the downhill direction in degrees clockwise from north, as `gdaldem aspect`
   reports it, and is NaN on flat ground. `gdaldem` measures from grid north, so its number
   is `aspect_grid`. `kx`, `ky`, and `window_x`, `window_y` are the half-widths and the ground
-  extent in meters of the pixels used.
+  extent in meters of the pixels used. `window_x` and `window_y` are always returned. They
+  are NaN at a point where the package has no local map. That happens on a raster with no
+  CRS, and with `frame="grid"` where the CRS or the point has no map, such as a point very
+  near a pole.
 - **Height unit.** Heights are converted to meters by the unit of the CRS's height axis. A
   raster with a 2-D CRS is taken as meters, and that is logged. A raster with heights in feet
   and a 2-D header needs `declared_crs` with its compound CRS.

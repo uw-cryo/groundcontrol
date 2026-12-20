@@ -46,8 +46,14 @@ absolute deviation, 1.4826 times the median absolute deviation.
     to pass the path, or to call `.compute()` or `.load()` first. The proof reads private
     structures of xarray, rioxarray and dask. When those change, lazy arrays raise until the
     sampler is updated.
-- **Scale and offset.** A band with a scale other than 1 or an offset other than 0 raises
-  `ValueError`. Its stored values are not heights, and nothing here rescales them.
+- **Scale and offset.** A file band with a scale other than 1 or an offset other than 0
+  raises `ValueError`, whether it is given as a path, an open dataset or a lazy DataArray.
+  The file stores raw values, not heights, and the sampler reads files without rescaling.
+  An in-memory DataArray raises when its attributes carry such a `scale_factor` or
+  `add_offset`, because it then holds raw values. An array opened with
+  `mask_and_scale=True` and loaded keeps the two in its encoding, holds heights, and is
+  sampled. That array is the remedy for a scaled file:
+  `rioxarray.open_rasterio(path, mask_and_scale=True).load()`.
 - **Pixel-as-area and pixel-as-point files.** The `AREA_OR_POINT` tag is not read. GDAL
   returns a geotransform in which the value of a `Point` file sits at the pixel center, and
   that geotransform is used. A path is opened with `GTIFF_POINT_GEO_IGNORE` off whatever the

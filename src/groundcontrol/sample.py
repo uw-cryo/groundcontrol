@@ -183,13 +183,33 @@ def _is_remote(path: str) -> bool:
     return path.startswith("/vsi") or "://" in path
 
 
-def _refuse_scale(scales, offsets, what: str) -> None:
-    """Stored values with a scale or an offset are not heights; the sampler does
-    not rescale."""
-    if any(float(v) != 1.0 for v in scales) or any(float(v) != 0.0 for v in offsets):
-        raise ValueError(f"{what} has scale {list(scales)} and offset {list(offsets)}: its stored "
-                         "values are not heights, and the sampler does not rescale. Write the "
-                         "heights to a raster without a scale and an offset.")
+def _scaled(scales, offsets) -> bool:
+    return any(float(v) != 1.0 for v in scales) or any(float(v) != 0.0 for v in offsets)
+
+
+def _refuse_file_scale(ds) -> None:
+    """A file band with a scale or an offset stores raw values, not heights. The
+    sampler reads files without rescaling, so it refuses them."""
+    if _scaled(ds.scales, ds.offsets):
+        raise ValueError(
+            f"band 1 of {ds.name!r} has scale {list(ds.scales)} and offset {list(ds.offsets)}: "
+            "the file stores raw values, not heights, and the sampler reads files without "
+            "rescaling. Pass the decoded heights instead, "
+            "rioxarray.open_rasterio(path, mask_and_scale=True).load(), or write the heights "
+            "to a raster without a scale and an offset.")
+
+
+def _refuse_array_scale(da: xr.DataArray, name: str) -> None:
+    """An in-memory array with ``scale_factor`` or ``add_offset`` in its attributes
+    holds raw values: xarray and rioxarray keep them there only when they did not
+    decode. A decoded array keeps them in ``encoding``, and its values are heights."""
+    scale, offset = da.attrs.get("scale_factor", 1.0), da.attrs.get("add_offset", 0.0)
+    if _scaled([scale], [offset]):
+        raise ValueError(
+            f"the DataArray {name!r} has scale_factor {scale} and add_offset {offset} in its "
+            "attributes, so it holds raw stored values, not heights. Decode it first: open the "
+            "file with rioxarray.open_rasterio(path, mask_and_scale=True), or compute "
+            "da * scale_factor + add_offset and remove the two attributes.")
 
 
 class _Grid:
@@ -263,7 +283,7 @@ class _Grid:
         T = ds.transform
         if T.b or T.d:
             raise NotImplementedError("rotated/sheared rasters are not supported")
-        _refuse_scale(ds.scales, ds.offsets, f"band 1 of {ds.name!r}")
+        _refuse_file_scale(ds)
         self.a, self.c, self.e, self.f = float(T.a), float(T.c), float(T.e), float(T.f)
         self.H, self.W = ds.height, ds.width
         self.crs = ds.crs if ds.crs else None
@@ -280,9 +300,7 @@ class _Grid:
                                  f"{da.sizes['band']} bands (select one, e.g. r.isel(band=0))")
             da = da.isel(band=0, drop=True)
         if _in_memory(da):
-            _refuse_scale([da.attrs.get("scale_factor", 1.0), da.encoding.get("scale_factor", 1.0)],
-                          [da.attrs.get("add_offset", 0.0), da.encoding.get("add_offset", 0.0)],
-                          f"the DataArray {self.name!r}")
+            _refuse_array_scale(da, self.name)
             da = da.transpose("y", "x")             # rows and columns, as a geotransform reads
             self.a, self.c, self.e, self.f = _array_geotransform(da)
             self.H, self.W = da.sizes["y"], da.sizes["x"]
@@ -725,9 +743,13 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
       must hold the file's pixel centers and CRS. Any other lazy array raises
       ``ValueError``; pass the path, or call ``.compute()`` or ``.load()`` first.
 
-    A band with a scale other than 1 or an offset other than 0 raises
-    ``ValueError``: its stored values are not heights, and nothing here
-    rescales. Missing data is the union of the nodata value, non-finite
+    A file band with a scale other than 1 or an offset other than 0 raises
+    ``ValueError``: the file stores raw values, not heights, and nothing here
+    rescales. This covers a path, an open dataset and a lazy DataArray, which
+    is read from its file. An in-memory DataArray raises when its attributes
+    carry such a ``scale_factor`` or ``add_offset``, because it then holds raw
+    values. An array decoded with ``mask_and_scale=True`` keeps them in its
+    encoding instead, holds heights, and is sampled. Missing data is the union of the nodata value, non-finite
     values, the file's per-dataset mask band and a DataArray's own nodata.
     When the raster reports no CRS, ``declared_crs`` is taken as its CRS, and
     that is logged.

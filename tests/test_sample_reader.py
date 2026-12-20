@@ -330,7 +330,13 @@ def test_in_memory_array_with_one_row_or_column_raises(tmp_path):
                 call()
 
 
-def test_scale_and_offset_are_refused_for_every_input(tmp_path):
+def test_scale_and_offset_raw_values_are_refused_decoded_heights_are_sampled(tmp_path):
+    """A file band with a scale and an offset stores raw values: a path, an open
+    dataset and a lazy array, which is read from the file, all raise. A loaded
+    array holding the raw values carries the scale in its attributes and raises.
+    The remedy the file's message names, the array decoded with
+    mask_and_scale=True and loaded, holds heights and is sampled by every entry
+    point."""
     T, xc, yc = _grid(20, 1.0)
     p = tmp_path / "scaled.tif"
     with rasterio.open(p, "w", driver="GTiff", height=20, width=20, count=1, dtype="int16",
@@ -338,15 +344,30 @@ def test_scale_and_offset_are_refused_for_every_input(tmp_path):
         d.write(np.full((1, 20, 20), 2105, dtype="int16"))
         d.scales = (0.01,)
         d.offsets = (1000.0,)
-    x, y = [X0 + 5.5], [Y0 + 5.5]
-    for r in (str(p), rioxarray.open_rasterio(p, mask_and_scale=True),
-              rioxarray.open_rasterio(p, mask_and_scale=True).load(),
-              rioxarray.open_rasterio(p).load()):
-        with pytest.raises(ValueError, match="not heights"):
+    x, y = np.array([X0 + 9.5]), np.array([Y0 + 9.5])
+    file_msg = (r"stores raw values, not heights.*"
+                r"rioxarray\.open_rasterio\(path, mask_and_scale=True\)\.load\(\)")
+    for r in (str(p), rioxarray.open_rasterio(p, mask_and_scale=True)):
+        with pytest.raises(ValueError, match=file_msg):
             sample_points(r, x, y, points_crs=UTM)
     with rasterio.open(p) as ds:
-        with pytest.raises(ValueError, match="not heights"):
+        with pytest.raises(ValueError, match=file_msg):
             sample_gradient(ds, x, y, points_crs=UTM, k=1)
+    raw = rioxarray.open_rasterio(p).load()
+    assert raw.attrs["scale_factor"] == 0.01
+    with pytest.raises(ValueError, match="scale_factor 0.01 and add_offset 1000.0 in its "
+                                         "attributes.*raw stored values"):
+        sample_points(raw, x, y, points_crs=UTM)
+    decoded = rioxarray.open_rasterio(p, mask_and_scale=True).load()
+    assert "scale_factor" not in decoded.attrs and decoded.encoding["scale_factor"] == 0.01
+    for call in _every_entry_point(decoded, x, y):
+        call()
+    for m in ("nearest", "linear"):
+        v = sample_points(decoded, x, y, points_crs=UTM, method=m)["value"]
+        np.testing.assert_allclose(v, 1021.05, rtol=0, atol=1e-4)
+    k = sample_kernel(decoded, x, y, points_crs=UTM, shape="ellipse", length=3.0, width=3.0,
+                      stats=("mean",))
+    np.testing.assert_allclose(k["mean"], 1021.05, rtol=0, atol=1e-4)
 
 
 def test_refused_datasets(tmp_path):

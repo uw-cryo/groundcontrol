@@ -19,10 +19,12 @@ vertical-datum-reconciliation step 3: never silently mis-sample) with a
 loudly-logged ``check_crs=False`` escape hatch; the parallel ThreadPool
 variant is deferred.
 
-Beyond the snapshot: ``radius=`` neighborhood sampling (median/NMAD/n/mean over all
-pixels whose cell centers fall within a radius of each point) for assessed
-products with inherent geolocation uncertainty and for pre/post co-registration
-comparisons — see :func:`sample_raster`.
+Beyond the snapshot: :func:`sample_kernel` returns area-weighted statistics over
+a rectangle or an ellipse of stated ground size around each point, and the
+``radius=`` mode of :func:`sample_raster` is a disc of it. :func:`sample_gradient`
+returns the terrain gradient over a window of stated ground size. One reader
+serves paths, open datasets and DataArrays. docs/sampling.md states every
+definition.
 
 Resampling rule (every repo that measures from a DEM): point samples are
 native-resolution windowed reads of the source file — never an overview level

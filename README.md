@@ -120,7 +120,7 @@ Details per source are in the [capabilities page](docs/features.md).
 ## Status
 
 **v0.5.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
-works end to end from the CLI and from Python. It is covered by 951 offline tests on
+works end to end from the CLI and from Python. It is covered by 1215 offline tests on
 Python 3.10 and 3.12, and the geodesy core is adversarially audited with math checked
 against external oracles. The API may still move between minor versions; pin the tag.
 
@@ -160,7 +160,7 @@ src/groundcontrol/
   aoi.py           AOI contract: bbox / vector file / raster footprint / GeoDataFrame
   networks.py      curated reference-network membership registry (ngs_cors, igs)
   assess.py        transform -> sample -> stats assessment pipeline
-  sample.py        raster sampling (points, radius, windowed gradients)
+  sample.py        raster sampling (points, kernels, windowed gradients)
   accuracy.py      dual-track residual statistics (robust + ASPRS/LBS parametric)
   io.py            GeoParquet/CSV export + transform provenance
   figures.py       standard per-site control + validation figure bundles, contact sheets

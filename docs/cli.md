@@ -136,8 +136,9 @@ Options:
   CONUS EPSG:6318 + NAVD88 contract. When the AOI is outside the NAD83 area of use, the
   landing frame is derived from the target datum, so an ITRF2014 target lands at EPSG:7912.
   Geographic CRS only.
-- `--method`, `--radius`: point sampling with `linear` (the default) or `nearest`, or a
-  neighborhood median within a radius in raster units. The two flags are mutually exclusive.
+- `--method`, `--radius`: point sampling with `linear` (the default) or `nearest`, or the
+  area-weighted median of the pixels under a disc. The radius is in meters on the ground.
+  The two flags are mutually exclusive.
 - `--point-lim`, `--vendor-lim`, `--wide-lim`: pin the empirical dz color and axis tiers
   when figures must be comparable across runs.
 - `--rgb`, `--intensity`: an orthoimage and a lidar intensity raster for the contact

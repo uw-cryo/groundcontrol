@@ -41,7 +41,7 @@ dependencies = [
 
 [project.optional-dependencies]
 kml = ["fiona"]        # KML export (simplekml fallback documented in plan)
-dev = ["pytest", "ruff>=0.16"]
+dev = ["pytest", "ruff>=0.16", "dask"]  # dask: the lazy DataArray tests of the sampler
 
 [project.urls]
 Repository = "https://github.com/uw-cryo/groundcontrol"

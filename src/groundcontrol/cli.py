@@ -910,7 +910,8 @@ def assess_dem_main(argv=None) -> int:
     p.add_argument("--method", default="linear", choices=("linear", "nearest"),
                    help="point sampling method (default: linear)")
     p.add_argument("--radius", type=float, default=None,
-                   help="neighborhood-median sampling radius in raster units "
+                   help="neighborhood-median sampling radius in meters on the ground: "
+                        "the area-weighted median of the pixels under a disc "
                         "(mutually exclusive with --method)")
     p.add_argument("--hs", action="append", default=None,
                    help="NAME=PATH pre-rendered hillshade underlay for figures "

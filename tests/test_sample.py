@@ -99,6 +99,91 @@ def test_north_up_and_south_up_agree(north_up_tif, south_up_tif, method):
                                rtol=1e-12)
 
 
+def _mem(tif):
+    """The raster as a computed array with no source file (the in-memory path)."""
+    r = rioxarray.open_rasterio(tif).squeeze("band", drop=True)
+    mem = xr.DataArray(r.values, coords={"y": r.y.values, "x": r.x.values},
+                       dims=("y", "x"), name="mem")
+    return mem.rio.write_crs(CRS)
+
+
+# (point, the pixel center the file's floor index rule picks) per fixture. A point
+# exactly on a pixel edge belongs to the pixel floor((x - x0) / a), floor((y - y0) / e)
+# names: the east pixel on an x tie; on a y tie the south pixel of a north-up file
+# (e < 0) and the north pixel of a south-up one (e > 0).
+_TIES = {
+    "north_up_tif": [((3.0, 5.5), (3.5, 5.5)), ((3.5, 5.0), (3.5, 4.5)), ((3.0, 5.0), (3.5, 4.5))],
+    "south_up_tif": [((3.0, 5.5), (3.5, 5.5)), ((3.5, 5.0), (3.5, 5.5)), ((3.0, 5.0), (3.5, 5.5))],
+}
+# companions that pull the neighboring rows and columns into the same window read
+_COMPANIONS = [(2.5, 5.5), (3.5, 5.5), (2.5, 4.5), (3.5, 4.5), (3.5, 6.5), (3.5, 3.5)]
+
+
+@pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
+def test_nearest_on_a_pixel_edge_is_the_floor_rule_pixel(fixture, request):
+    """One answer for a point on a pixel edge: alone, with other points in the call
+    (which used to pull the neighboring row into the read and flip the result), and
+    for an array with no source file."""
+    tif = request.getfixturevalue(fixture)
+    for pt, center in _TIES[fixture]:
+        want = _exp(*center)
+        alone = sample_raster(_points([pt]), tif, method="nearest")
+        crowd = sample_raster(_points([pt] + _COMPANIONS), tif, method="nearest")
+        mem = sample_raster(_points([pt]), _mem(tif), method="nearest")
+        mem_crowd = sample_raster(_points([pt] + _COMPANIONS), _mem(tif), method="nearest")
+        got = [alone[alone.columns[-1]].iloc[0], crowd[crowd.columns[-1]].iloc[0],
+               mem["mem"].iloc[0], mem_crowd["mem"].iloc[0]]
+        assert got == [want] * 4, (pt, got, want)
+
+
+@pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
+def test_nearest_in_memory_matches_the_file_everywhere(fixture, request):
+    """Edges, corners, the raster's own border and interior points: both paths agree,
+    NaN for NaN (the east and far-row borders are outside the raster)."""
+    tif = request.getfixturevalue(fixture)
+    g = np.arange(-1.0, NX + 1.01, 0.5)
+    pts = _points([(x, y) for x in g for y in np.arange(-1.0, NY + 1.01, 0.5)])
+    a = sample_raster(pts, tif, method="nearest")
+    b = sample_raster(pts, _mem(tif), method="nearest")
+    va, vb = a[a.columns[-1]].to_numpy(), b["mem"].to_numpy()
+    assert np.isfinite(va).sum() > 100 and np.isnan(va).sum() > 20
+    np.testing.assert_array_equal(va, vb)
+
+
+def test_in_memory_dims_in_either_order(north_up_tif):
+    """An (x, y)-ordered array is the same raster."""
+    mem = _mem(north_up_tif)
+    pts = _points([(2.3, 5.4), (7.9, 1.1), (3.0, 5.0)])
+    for kw in ({"method": "nearest"}, {"method": "linear"}, {"radius": 1.5}):
+        a = sample_raster(pts, mem, **kw)["mem"].to_numpy()
+        b = sample_raster(pts, mem.transpose("x", "y"), **kw)["mem"].to_numpy()
+        np.testing.assert_array_equal(a, b)
+        assert np.isfinite(a).all()
+
+
+def test_in_memory_array_from_a_file_keeps_the_files_pixel_edges(tmp_path):
+    """0.3 m pixels at an origin that is not a round number: an array that still
+    carries the file's geotransform puts every point on a pixel edge in the pixel
+    the file path picks. (Rebuilding the grid from center coordinates is only good
+    to rounding there.)"""
+    n, a = 40, 0.3
+    x0, y0 = 500000.1, 4100000.7
+    arr = np.arange(n * n, dtype="float64").reshape(n, n)
+    tif = _write_tif(tmp_path / "third.tif", arr, Affine(a, 0.0, x0, 0.0, -a, y0))
+    xs = x0 + a * np.arange(0, n + 1)                 # every vertical pixel edge
+    ys = y0 - a * np.arange(0, n + 1)
+    gx, gy = np.meshgrid(xs, ys)
+    pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(gx.ravel(), gy.ravel()), crs=CRS)
+    mem = rioxarray.open_rasterio(tif).squeeze("band", drop=True).load() * 1.0
+    mem.name = "mem"
+    assert "source" not in mem.encoding
+    f = sample_raster(pts, tif, method="nearest")["third"].to_numpy()
+    m = sample_raster(pts, mem, method="nearest")["mem"].to_numpy()
+    assert np.isfinite(f).sum() > 1500
+    np.testing.assert_array_equal(f, m)
+    assert f[0] == arr[0, 0]                           # the raster's own origin corner is inside
+
+
 def test_point_outside_raster_is_nan(north_up_tif):
     out = sample_raster(_points([(-5.0, 4.0), (2.3, 5.4)]), north_up_tif, method="nearest")
     v = out[out.columns[-1]].to_numpy()
@@ -248,7 +333,8 @@ def test_in_memory_dataarray_no_source(north_up_tif):
     lin = sample_raster(pts, mem, method="linear")["mem"].to_numpy()
     near = sample_raster(pts, mem, method="nearest")["mem"].to_numpy()
     np.testing.assert_allclose(lin[:2], [_exp(2.3, 5.4), _exp(6.0, 4.0)], rtol=1e-12)
-    np.testing.assert_allclose(near[:2], [_exp(2.5, 5.5), _exp(6.5, 4.5)], rtol=1e-12)
+    # (6.0, 4.0) is on a pixel corner: the floor rule gives the east, south pixel (north-up)
+    np.testing.assert_allclose(near[:2], [_exp(2.5, 5.5), _exp(6.5, 3.5)], rtol=1e-12)
     assert np.isnan(lin[2]) and np.isnan(near[2])  # outside -> NaN, not edge-snapped
 
 
@@ -264,60 +350,104 @@ def test_multiband_raster_rejected(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# radius neighborhood sampling (median / NMAD / n over cell centers in radius)
+# radius mode: the area-weighted disc of sample_kernel, radius in ground meters
 # ---------------------------------------------------------------------------
 
+def _disc_px(tif, x, y, radius):
+    """Radius of the disc in pixels of a 1 m grid: the radius over the ground
+    length of one pixel step, a geodesic between the step's ends."""
+    import pyproj
+    crs = pyproj.CRS(CRS)
+    to_geo = pyproj.Transformer.from_crs(crs, crs.geodetic_crs.to_2d(), always_xy=True)
+    lo1, la1 = to_geo.transform(x - 0.5, y)
+    lo2, la2 = to_geo.transform(x + 0.5, y)
+    return radius / crs.get_geod().inv(lo1, la1, lo2, la2)[2]
+
+
 @pytest.mark.parametrize("fixture", ["north_up_tif", "south_up_tif"])
-def test_radius_known_neighborhood_plus_pattern(fixture, request):
-    """radius=1.0 at a pixel center: the center + 4 rook neighbors, exactly."""
+def test_radius_known_neighborhood(fixture, request):
+    """radius=1.0 at a pixel center: the center pixel and the 8 pixels the disc
+    reaches. The weights are symmetric about the center, so on the plane the
+    median and the mean are the center value. The absolute deviations 0, 1, 2, 3, 5
+    carry weights 1, 2 w_d, 2 w_r, 2 w_r, 2 w_d with w_r about 0.46 and w_d about
+    0.08, so their weighted median is 2."""
     tif = request.getfixturevalue(fixture)
-    out = sample_raster(_points([(2.5, 5.5)]), tif, radius=1.0)
-    name = out.columns[-3]
-    vals = [_exp(2.5, 5.5), _exp(1.5, 5.5), _exp(3.5, 5.5), _exp(2.5, 4.5), _exp(2.5, 6.5)]
-    assert out[f"{name}_n"].iloc[0] == 5
-    assert out[name].iloc[0] == pytest.approx(np.median(vals))
-    # plane 2x+3y: |v - med| = [0, 2, 2, 3, 3] -> MAD 2 -> NMAD 2*1.4826
+    with pytest.warns(UserWarning, match="fewer than 10 pixels"):
+        out = sample_raster(_points([(2.5, 5.5)]), tif, radius=1.0)
+    name = out.columns[-5]
+    assert list(out.columns[-5:]) == [name, f"{name}_nmad", f"{name}_n", f"{name}_mean",
+                                      f"{name}_valid_fraction"]
+    assert out[f"{name}_n"].iloc[0] == 9
+    assert out[f"{name}_valid_fraction"].iloc[0] == 1.0
+    assert out[name].iloc[0] == pytest.approx(_exp(2.5, 5.5), abs=1e-9)
+    assert out[f"{name}_mean"].iloc[0] == pytest.approx(_exp(2.5, 5.5), abs=1e-9)
     assert out[f"{name}_nmad"].iloc[0] == pytest.approx(2 * 1.4826)
 
 
 def test_radius_single_pixel(north_up_tif):
-    out = sample_raster(_points([(2.5, 5.5)]), north_up_tif, radius=0.5)
+    """A disc inside the center pixel takes that pixel alone. The grid's scale
+    factor here is about 1.002, so a radius of 0.5 m would reach the neighbors."""
+    assert _disc_px(north_up_tif, X0 + 2.5, Y0 + 5.5, 0.49) < 0.5
+    out = sample_raster(_points([(2.5, 5.5)]), north_up_tif, radius=0.49)
     assert out["north_up_n"].iloc[0] == 1
     assert out["north_up"].iloc[0] == pytest.approx(_exp(2.5, 5.5))
     assert out["north_up_nmad"].iloc[0] == 0.0
 
 
-def test_radius_zero_neighborhood_fail_honest(north_up_tif):
-    """Point at a pixel corner, radius < half the pixel diagonal: NaN + n=0."""
+def test_radius_under_half_the_diagonal_at_a_corner(north_up_tif):
+    """A point on a pixel corner, radius 0.6: no pixel center is within the radius,
+    and the disc covers a quarter of each of the four pixels. The median of four
+    equal weights is the mean of the middle two, the corner's plane value."""
     out = sample_raster(_points([(3.0, 5.0)]), north_up_tif, radius=0.6)
-    assert out["north_up_n"].iloc[0] == 0
-    assert np.isnan(out["north_up"].iloc[0])
-    assert np.isnan(out["north_up_nmad"].iloc[0])
+    assert out["north_up_n"].iloc[0] == 4
+    assert out["north_up"].iloc[0] == pytest.approx(_exp(3.0, 5.0), abs=1e-9)
+    assert out["north_up_mean"].iloc[0] == pytest.approx(_exp(3.0, 5.0), abs=1e-9)
 
 
 def test_radius_excludes_nan_pixels_from_stats_and_n(nan_nodata_tif):
-    """NaN-nodata pixel inside the neighborhood: excluded from stats AND n."""
+    """NaN-nodata pixel at the center: left out of the statistics and of n. The
+    eight others are symmetric about the center, so the median and the mean are
+    the center's plane value. The deviations 1, 2, 3, 5 split the weight in half at
+    2, so their median is 2.5."""
     out = sample_raster(_points([(3.5, 5.5)]), nan_nodata_tif, radius=1.0)
-    # center pixel is the NaN one; the 4 rook neighbors remain
-    vals = [_exp(2.5, 5.5), _exp(4.5, 5.5), _exp(3.5, 4.5), _exp(3.5, 6.5)]
-    assert out["nan_nodata_n"].iloc[0] == 4
-    assert out["nan_nodata"].iloc[0] == pytest.approx(np.median(vals))
-    # |v - med| = [2, 2, 3, 3] -> MAD 2.5
+    assert out["nan_nodata_n"].iloc[0] == 8
+    assert 0.0 < out["nan_nodata_valid_fraction"].iloc[0] < 1.0
+    assert out["nan_nodata"].iloc[0] == pytest.approx(_exp(3.5, 5.5), abs=1e-9)
     assert out["nan_nodata_nmad"].iloc[0] == pytest.approx(2.5 * 1.4826)
+    assert out["nan_nodata_mean"].iloc[0] == pytest.approx(_exp(3.5, 5.5), abs=1e-9)
 
 
-def test_radius_clipped_at_raster_edge(north_up_tif):
-    """Neighborhood clipped by the raster edge: fewer pixels, still finite."""
-    out = sample_raster(_points([(0.5, 0.5)]), north_up_tif, radius=1.0)
-    # only the corner pixel + its right and upper neighbors exist
-    assert out["north_up_n"].iloc[0] == 3
-    vals = [_exp(0.5, 0.5), _exp(1.5, 0.5), _exp(0.5, 1.5)]
-    assert out["north_up"].iloc[0] == pytest.approx(np.median(vals))
+def test_radius_of_two_pixels_on_a_lattice(tmp_path):
+    """0.3 m pixels at an origin that is not a round number, a radius of two pixels
+    at pixel centers: the disc reaches 21 pixels, the 5 x 5 block less its corners,
+    at every point. Floating-point slivers of the next ring are not counted."""
+    n, a = 30, 0.3
+    tif = _write_tif(tmp_path / "third_r.tif", np.ones((n, n)),
+                     Affine(a, 0.0, 500000.1, 0.0, -a, 4100000.7))
+    j, i = np.meshgrid(np.arange(5, 25), np.arange(5, 25))
+    pts = gpd.GeoDataFrame(geometry=gpd.points_from_xy(
+        500000.1 + (j.ravel() + 0.5) * a, 4100000.7 - (i.ravel() + 0.5) * a), crs=CRS)
+    out = sample_raster(pts, tif, radius=2 * a)
+    assert (out["third_r_n"] == 21).all()
+    assert (out["third_r_valid_fraction"] == 1.0).all()
 
 
 def test_radius_outside_raster_is_nan(north_up_tif):
-    out = sample_raster(_points([(-5.0, 4.0)]), north_up_tif, radius=1.0)
-    assert out["north_up_n"].iloc[0] == 0 and np.isnan(out["north_up"].iloc[0])
+    out = sample_raster(_points([(-5.0, 4.0), (3.0, 5.0)]), north_up_tif, radius=0.6)
+    assert out["north_up_n"].tolist() == [0, 4]
+    assert out["north_up_valid_fraction"].iloc[0] == 0.0
+    assert np.isnan(out["north_up_mean"].iloc[0]) and np.isnan(out["north_up"].iloc[0])
+    assert np.isfinite(out["north_up"].iloc[1])
+
+
+def test_radius_clipped_at_raster_edge(north_up_tif):
+    """A disc over the raster's corner pixel: the corner pixel, its two neighbors
+    and the diagonal one, with part of the disc beyond the edge. The corner pixel
+    holds more than half of the weight, so the median is its value."""
+    out = sample_raster(_points([(0.5, 0.5)]), north_up_tif, radius=1.0)
+    assert out["north_up_n"].iloc[0] == 4
+    assert 0.0 < out["north_up_valid_fraction"].iloc[0] < 1.0
+    assert out["north_up"].iloc[0] == pytest.approx(_exp(0.5, 0.5))
 
 
 def test_radius_tiled_matches_single_window(tmp_path):
@@ -333,7 +463,7 @@ def test_radius_tiled_matches_single_window(tmp_path):
     pts = _points(list(zip(xs, ys)))
     single = sample_raster(pts, tif, radius=2.5, block=4096)
     tiled = sample_raster(pts, tif, radius=2.5, block=16)
-    for suffix in ("", "_nmad", "_n"):
+    for suffix in ("", "_nmad", "_n", "_mean", "_valid_fraction"):
         np.testing.assert_array_equal(single[f"rtiles{suffix}"].to_numpy(),
                                       tiled[f"rtiles{suffix}"].to_numpy())
 
@@ -345,7 +475,7 @@ def test_radius_in_memory_matches_windowed(north_up_tif):
     pts = _points([(2.5, 5.5), (0.5, 0.5), (7.9, 3.2)])
     a = sample_raster(pts, mem, radius=1.5)
     b = sample_raster(pts, north_up_tif, radius=1.5)
-    for suffix in ("", "_nmad", "_n"):
+    for suffix in ("", "_nmad", "_n", "_mean", "_valid_fraction"):
         np.testing.assert_array_equal(a[f"north_up{suffix}"].to_numpy(),
                                       b[f"north_up{suffix}"].to_numpy())
 
@@ -366,6 +496,31 @@ def test_radius_must_be_positive(north_up_tif, bad):
 def test_radius_mutually_exclusive_with_method(north_up_tif):
     with pytest.raises(ValueError, match="mutually exclusive"):
         sample_raster(_points([(2.5, 5.5)]), north_up_tif, method="nearest", radius=1.0)
+
+
+def test_radius_errors_name_what_sample_raster_can_do(tmp_path):
+    """sample_raster has no frame argument, so a radius-mode refusal never names
+    one. A raster with no CRS names a CRS or declared_crs, and declared_crs then
+    works. A raster on a non-Greenwich prime meridian names the point modes, and
+    they work."""
+    arr = _plane(*np.meshgrid(X0 + np.arange(NX) + 0.5, Y0 + NY - np.arange(NY) - 0.5))
+    T = Affine(1.0, 0, X0, 0, -1.0, Y0 + NY)
+    nocrs = _write_tif(tmp_path / "nocrs.tif", arr, T, crs=None)
+    pts = _points([(5.5, 3.5)])
+    with pytest.warns(UserWarning, match="check_crs=False"):
+        with pytest.raises(ValueError, match="radius= .* needs the raster's CRS.*give the raster "
+                                             "a CRS, or pass declared_crs") as err:
+            sample_raster(pts, nocrs, radius=1.5, check_crs=False)
+    assert "frame" not in str(err.value)
+    out = sample_raster(pts, nocrs, radius=1.5, declared_crs=CRS)
+    assert np.isfinite(out["nocrs"]).all()
+    paris = _write_tif(tmp_path / "paris.tif", arr, T, crs="EPSG:27572")
+    ppts = _points([(5.5, 3.5)], crs="EPSG:27572")
+    with pytest.raises(NotImplementedError, match="Greenwich.*method='linear' or 'nearest' and "
+                                                  "no radius") as err:
+        sample_raster(ppts, paris, radius=1.5)
+    assert "frame" not in str(err.value)
+    assert np.isfinite(sample_raster(ppts, paris)["paris"]).all()
 
 
 # ---------------------------------------------------------------------------

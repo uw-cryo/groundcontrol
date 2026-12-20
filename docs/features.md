@@ -102,7 +102,12 @@ option named by the caller. See [accuracy conventions](accuracy_conventions.md).
 ## DEM sampling (`sample.py`)
 
 Windowed and in-memory paths, bilinear, nearest and radius-neighborhood statistics, and a
-`diff` mode. Mosaic gaps are reported, never dropped. `sample_raster` refuses a declared
+`diff` mode. Mosaic gaps are reported, never dropped. The radius is in meters on the ground,
+and radius mode returns the area-weighted median of the pixels under a disc of that radius.
+`sample_points` is the same for coordinate arrays. `sample_kernel` returns area-weighted
+statistics over a rectangle or an ellipse of a stated ground size. `sample_gradient` gives
+the terrain gradient, slope and aspect over a window of a stated size.
+[Sampling definitions](sampling.md) states what each mode computes. `sample_raster` refuses a declared
 vertical conflict between the points' heights and the raster's, such as a NAVD88 raster
 against ellipsoidal points; an undeclared 2D header is trusted and logged.
 

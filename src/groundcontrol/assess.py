@@ -569,7 +569,8 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
     other units (``EPSG:6360``, US survey feet) it is converted with
     :func:`height_unit_factor`, so the ``_m`` statistics of
     :func:`summarize_dz` and the figures' meter labels hold.
-    Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n``. NaN where the
+    Radius mode also carries ``h_<name>_nmad`` / ``h_<name>_n`` / ``h_<name>_mean`` /
+    ``h_<name>_valid_fraction``, with the radius in meters on the ground. NaN where the
     raster has nodata or the point is outside — points in a merge-mosaic gap
     (e.g. a missing DTM tile) stay NaN and are reported, never dropped.
     """
@@ -583,7 +584,9 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
                     to_m)
     for name, r in products.items():
         clash = [c for c in (f"h_{name}", f"dz_{name}",
-                             f"h_{name}_nmad", f"h_{name}_n") if c in out.columns]
+                             f"h_{name}_nmad", f"h_{name}_n", f"h_{name}_mean",
+                             f"h_{name}_valid_fraction")
+                 if c in out.columns]
         if clash:
             raise ValueError(
                 f"columns {clash} already present — product {name!r} appears to "
@@ -599,23 +602,22 @@ def sample_products(gdf, products, *, method="linear", radius=None, block=4096,
                             block=block, check_crs=check_crs, radius=radius,
                             declared_crs=declared_crs)
         new = [c for c in out.columns if c not in before]
-        try:
-            raster_col = next(c for c in new if not c.endswith(("_nmad", "_n"))
-                              and " minus " not in c)
-        except StopIteration:
+        # the sampled column is named after the raster, and the difference column is
+        # "<that name> minus h_ell": read the name there, never from a suffix (a file
+        # called dsm_mean.tif or dsm_n.tif is a raster, not a statistic)
+        tail = " minus h_ell"
+        diff_cols = [c for c in new if isinstance(c, str) and c.endswith(tail)]
+        raster_col = diff_cols[0][:-len(tail)] if len(diff_cols) == 1 else None
+        if raster_col not in new:
             raise ValueError(
                 f"could not identify the sampled column for product {name!r} "
                 f"(new columns: {sorted(new)}); a raster stem that collides "
-                "with an existing column (e.g. 'h_ell') or ends in _n/_nmad "
-                "breaks the rename — rename the raster file") from None
-        rename = {raster_col: f"h_{name}"}
-        for c in new:
-            if c.endswith("_nmad"):
-                rename[c] = f"h_{name}_nmad"
-            elif c.endswith("_n"):
-                rename[c] = f"h_{name}_n"
-            elif " minus " in c:
-                rename[c] = f"dz_{name}"
+                "with an existing column (e.g. 'h_ell') breaks the rename — "
+                "rename the raster file")
+        rename = {raster_col: f"h_{name}", diff_cols[0]: f"dz_{name}"}
+        for suffix in ("_nmad", "_n", "_mean", "_valid_fraction"):
+            if f"{raster_col}{suffix}" in new:
+                rename[f"{raster_col}{suffix}"] = f"h_{name}{suffix}"
         out = out.rename(columns=rename)
         if to_m != 1.0:
             out[f"dz_{name}"] = out[f"dz_{name}"].astype("float64") * to_m

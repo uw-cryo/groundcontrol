@@ -333,9 +333,9 @@ class _Grid:
         failed = None
         if da.sizes.get("x") != self.W or da.sizes.get("y") != self.H:
             failed = f"its shape {dict(da.sizes)} is not the file's ({self.H}, {self.W})"
-        elif (np.abs(da.x.values.astype("float64") - xc).max() > 1e-6 * abs(self.a)
-              or np.abs(da.y.values.astype("float64") - yc).max() > 1e-6 * abs(self.e)):
-            failed = "its coordinates are not the file's pixel centers"
+        elif not (np.abs(da.x.values.astype("float64") - xc).max() <= 1e-6 * abs(self.a)
+                  and np.abs(da.y.values.astype("float64") - yc).max() <= 1e-6 * abs(self.e)):
+            failed = "its coordinates are not the file's pixel centers"   # NaN fails too
         elif (da.rio.crs or None) != self.crs:
             failed = f"its CRS {da.rio.crs} is not the file's {self.crs}"
         why = None if failed else _opener_problem(orig, src)
@@ -623,7 +623,9 @@ def _array_geotransform(da: xr.DataArray):
         T = da.rio.transform(recalc=False)
     except Exception:                       # no rio accessor state to read
         T = None
-    if (T is not None and not T.b and not T.d and T.a and T.e
+    if T is not None and (T.b or T.d):
+        raise NotImplementedError("rotated/sheared rasters are not supported")
+    if (T is not None and T.a and T.e
             and abs(T.c + 0.5 * T.a - xv[0]) < 1e-6 * abs(T.a)
             and abs(T.c + (xv.size - 0.5) * T.a - xv[-1]) < 1e-6 * abs(T.a)
             and abs(T.f + 0.5 * T.e - yv[0]) < 1e-6 * abs(T.e)
@@ -1232,15 +1234,19 @@ def _gather(grid: _Grid, row, col, pts, kx: int, ky: int, block: int, px_bytes: 
         return
     for idx, rr0, rr1, cc0, cc1 in _point_windows(row, col, np.asarray(pts), ky, kx,
                                                    grid.H, grid.W, block):
-        R0, C0 = int(row[idx].min()) - ky, int(col[idx].min()) - kx      # unclipped origin
-        R1, C1 = int(row[idx].max()) + ky + 1, int(col[idx].max()) + kx + 1
-        P = np.full((R1 - R0, C1 - C0), np.nan)
-        P[rr0 - R0:rr1 - R0, cc0 - C0:cc1 - C0] = grid.read(rr0, rr1, cc0, cc1)
+        # Only the pixels read are held. A window pixel beyond the raster's edge is
+        # NaN in the stack; no array spans the box the windows would cover off the
+        # raster, which on a long narrow raster is far larger than the read.
+        P = grid.read(rr0, rr1, cc0, cc1)
+        h, w = P.shape
         for j in range(0, len(idx), step):
             sub = idx[j:j + step]
-            ri = (row[sub] - R0)[:, None, None] + offr[None, :, None]
-            ci = (col[sub] - C0)[:, None, None] + offc[None, None, :]
-            yield sub, P[ri, ci]
+            ri = (row[sub] - rr0)[:, None, None] + offr[None, :, None]
+            ci = (col[sub] - cc0)[:, None, None] + offc[None, None, :]
+            inside = (ri >= 0) & (ri < h) & (ci >= 0) & (ci < w)
+            Z = P[np.clip(ri, 0, h - 1), np.clip(ci, 0, w - 1)]
+            Z[~inside] = np.nan
+            yield sub, Z
 
 
 def horn_weights(k: int, ky: int | None = None) -> np.ndarray:
@@ -1589,8 +1595,9 @@ def sample_gradient(r, x, y, *, points_crs, length=None, k=None, frame: str = "t
             kx[pin] = k
             ky[pin] = k
         elif frame == "true":
-            kx[pin] = _half_width(length, gpx)
-            ky[pin] = _half_width(length, gpy)
+            if pin.size:                    # gpx, gpy exist only with a point inside
+                kx[pin] = _half_width(length, gpx)
+                ky[pin] = _half_width(length, gpy)
         else:
             kx[pin] = _half_width(length, abs(grid.a))
             ky[pin] = _half_width(length, abs(grid.e))

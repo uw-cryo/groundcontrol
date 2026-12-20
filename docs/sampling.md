@@ -180,11 +180,18 @@ points per case, the median equals the containing pixel's value at these counts 
 On pixels near the radius or larger, use `method="linear"` or a larger radius. The mean is the
 right comparison for a height that is itself an average over a footprint.
 
-### Changes from version 0.5
+## Changes from version 0.5
+
+Version 0.5 had `sample_raster` only. `sample_points`, `sample_kernel` and `sample_gradient`
+are new. This section lists what `sample_raster` and `groundcontrol-assess` now do
+differently.
+
+### Radius mode
 
 In version 0.5 and earlier, radius mode took every pixel whose center lay within `R`, with
 `R` in raster CRS units. `R` was therefore feet on a foot grid and degrees on a degree grid.
-A radius under half the pixel diagonal could find no center and returned NaN. The same
+A radius under half the pixel diagonal could find no center and returned NaN. Radius mode now
+weights each pixel by its area inside a disc of radius `R` meters on the ground. The same
 synthetic terrain and points give these changes of the median column:
 
 | Pixel | Radius | NMAD of the change | Largest change | NaN that became a value |
@@ -197,11 +204,47 @@ synthetic terrain and points give these changes of the median column:
 | 30 m | 5 m | 0.000 m | 0.000 m | 455 of 500 |
 
 The synthetic terrain has relief at wavelengths from 2 to 400 m and is likely rougher at
-fine scales than a lidar terrain model. `<name>_n` now counts the partial ring of pixels at
-the disc's edge. `<name>_mean` and `<name>_valid_fraction` are new columns. A raster with no
-CRS now raises in radius mode when `check_crs=False` is given. The point modes do not change,
-with one exception: `nearest` at a point exactly on a pixel edge now takes the containing
-pixel by the index rule above, where version 0.5 took a neighbor by a tie rule.
+fine scales than a lidar terrain model.
+
+- `<name>_n` now counts the partial ring of pixels at the disc's edge.
+- `<name>_mean` and `<name>_valid_fraction` are new columns.
+- A raster with no CRS now raises in radius mode when `check_crs=False` is given.
+- On an in-memory array, a point outside the raster now gets NaN. Version 0.5 took the
+  pixels within `R` of it.
+
+### Point modes
+
+- On a raster path, `method="linear"` returns the same numbers as version 0.5, bit for bit.
+  A comparison of 20,000 points on rasters of 0.5, 1, 3 and 30 m pixels found no difference.
+- `method="nearest"` at a point exactly on a pixel edge now takes the containing pixel by the
+  index rule above. Version 0.5 took a neighbor by a tie rule.
+- On an in-memory array, `method="nearest"` now gives NaN at a point exactly on an edge that
+  the geometry rule above puts outside the raster, such as the east edge of a north-up
+  raster. Version 0.5 returned the edge pixel's value there.
+
+### Inputs and missing data
+
+These changes apply to every mode.
+
+- A DataArray in memory is now sampled from its own values. Version 0.5 read the file named
+  in the array's encoding whenever there was one. An array with another band selected,
+  edited values or shifted coordinates gave the file's first band in version 0.5. It now
+  gives its own values.
+- A lazy DataArray is now read from its file only when the sampler can prove that it is the
+  array `rioxarray.open_rasterio` returned for that file. Version 0.5 read the file for any
+  lazy array that named one. A lazy array with another band selected now raises. A dask
+  array changed after the open now raises.
+- A lazy DataArray with no source file now raises. Version 0.5 loaded it whole.
+- A DataArray in memory with unevenly spaced x or y coordinates now raises. A DataArray in
+  memory with a single row or column now raises. Version 0.5 sampled both kinds by their
+  coordinates.
+- A file band with a scale or an offset now raises. Version 0.5 returned the raw stored
+  values. An array decoded with `mask_and_scale=True` and loaded is sampled.
+- A pixel under the file's per-dataset mask band is now missing data. Version 0.5 returned
+  its stored value.
+- A path is now opened with GDAL's sidecar files read and the pixel-is-point origin
+  correction kept, whatever the caller's GDAL configuration. Version 0.5 opened it under the
+  caller's configuration.
 
 ## Gradients, slope and aspect: `sample_gradient`, `window_gradient`
 

@@ -1305,7 +1305,8 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
     result stays exact on a plane whatever is missing. A window whose valid
     pixels with a nonzero weight do not determine a plane (fewer than three of
     them, or all in one line; the default Horn weights give the center pixel
-    weight 0) returns NaN. This function fits partial windows;
+    weight 0) returns NaN. A window whose valid pixels all hold one value returns
+    exactly 0 for both, whatever the height dtype. This function fits partial windows;
     :func:`sample_gradient` applies its ``min_valid_fraction`` rule on top of it.
     """
     Z = np.asarray(Z, dtype="float64")
@@ -1349,6 +1350,14 @@ def window_gradient(Z, pixel_x: float, pixel_y: float, weights=None):
         sol = np.linalg.solve(S, np.stack([bz[full], bc[full], br[full]], axis=-1)[..., None])[..., 0]
         gc[full] = sol[:, 1] / pixel_x
         gr[full] = sol[:, 2] / pixel_y
+    # A window whose valid pixels all hold one value is flat: its gradient is exactly
+    # 0. The sums above give that only when they are exact (Float32 or integer
+    # heights); with Float64 heights they leave about 1e-15, which a caller reads as
+    # a slope with an aspect. Set only where a gradient was determined.
+    flat = (np.where(valid, Z, -np.inf).max(axis=ax) == np.where(valid, Z, np.inf).min(axis=ax))
+    flat &= np.isfinite(gc) & np.isfinite(gr)
+    gc[flat] = 0.0
+    gr[flat] = 0.0
     count = valid.sum(axis=ax).astype("int64")
     if single:
         return gc[0], gr[0], count[0]

@@ -70,7 +70,11 @@ synthetic rasters it builds.
   for the sidecar, which can add one request per file unless the caller sets
   `GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR`.
 - **Missing data.** A pixel is missing when it is the nodata value, is not finite, is masked
-  by the file's per-dataset mask band, or is a DataArray's own nodata. A pixel beyond the
+  by the file's per-dataset mask band, or is a DataArray's own nodata. For a file with
+  floating-point heights, a pixel that GDAL's mask calls nodata is missing too. GDAL matches
+  the nodata value within a tolerance. That catches a Float32 file tagged `-3.40282e+38`
+  whose voids hold the exact Float32 minimum. A DataArray loaded into memory without
+  `masked=True` has no GDAL mask, so it is tested by equality only. A pixel beyond the
   raster's edge is missing too. All-negative heights are ordinary values.
 - **Frames.** The points must be in the raster's CRS. A GeoDataFrame's CRS or the
   `points_crs` argument is checked against it and never assumed. A declared vertical conflict

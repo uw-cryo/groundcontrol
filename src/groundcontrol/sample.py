@@ -295,7 +295,12 @@ class _Grid:
         self.H, self.W = ds.height, ds.width
         self.crs = ds.crs if ds.crs else None
         self.nodata = ds.nodata
-        self.mask_band = MaskFlags.per_dataset in ds.mask_flag_enums[0]
+        flags = ds.mask_flag_enums[0]
+        # A float nodata value is matched by GDAL's own mask as well as by equality: GDAL
+        # matches within a tolerance, which catches a float32 file tagged with the short
+        # decimal form -3.40282e+38 whose voids hold -FLT_MAX. Integer nodata is exact.
+        self.mask_band = MaskFlags.per_dataset in flags or (
+            MaskFlags.nodata in flags and np.dtype(ds.dtypes[0]).kind == "f")
 
     def _set_dataarray(self, da: xr.DataArray):
         src = da.encoding.get("source")

@@ -16,6 +16,7 @@ import errno
 import json
 import logging
 import os
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,10 +30,46 @@ logger.addHandler(logging.NullHandler())
 PROVENANCE_SCHEMA = "groundcontrol/provenance-v1"
 
 
+def package_commit(name: str = "groundcontrol") -> str | None:
+    """The git commit of an importable package's code, or None. Never raises.
+
+    A version string does not identify code installed from an untagged commit or
+    imported from a checkout, and both are common while an API moves. ``name`` is
+    the import name, which is also tried as the distribution name. Two sources, in
+    order. A source checkout (the package's directory sits inside a git work tree
+    that tracks it, whether it is imported through an editable install or through
+    ``PYTHONPATH``): its HEAD, with ``+dirty`` appended when tracked files differ
+    from it. Otherwise the installed distribution's ``direct_url.json`` (PEP 610),
+    which pip writes for an install from a git URL. A plain index or conda install
+    has neither, a missing package has neither, and the answer is then None.
+    """
+    try:
+        import importlib.util
+        origin = importlib.util.find_spec(name).origin
+        here = Path(origin).resolve()
+
+        def git(*a):
+            return subprocess.run(("git", "-C", str(here.parent), *a), capture_output=True,
+                                  text=True, timeout=10, check=True).stdout.strip()
+        # only a checkout of this package: the work tree must track this file
+        git("ls-files", "--error-unmatch", here.name)
+        head = git("rev-parse", "HEAD")
+        return head + ("+dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
+    except Exception:  # not importable, no git, not a work tree, or git failed
+        pass
+    try:
+        from importlib.metadata import distribution
+        text = distribution(name).read_text("direct_url.json")
+        return json.loads(text)["vcs_info"]["commit_id"] if text else None
+    except Exception:  # no distribution, no file, or not a VCS install
+        return None
+
+
 def _environment() -> dict:
     db = pyproj.database.get_database_metadata
     return {
         "groundcontrol": __version__,
+        "groundcontrol_commit": package_commit("groundcontrol"),
         "pyproj": pyproj.__version__,
         "proj": pyproj.proj_version_str,
         "epsg_db": {"version": db("EPSG.VERSION"), "date": db("EPSG.DATE")},

@@ -123,7 +123,7 @@ Details per source are in the [capabilities page](https://github.com/uw-cryo/gro
 ## Status
 
 **v0.6.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
-works end to end from the CLI and from Python. It is covered by 1284 offline tests on
+works end to end from the CLI and from Python. It is covered by 1286 offline tests on
 Python 3.10 and 3.12, and the geodesy core is adversarially audited with math checked
 against external oracles. The API may still move between minor versions; pin the tag.
 

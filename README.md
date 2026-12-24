@@ -8,8 +8,8 @@ Fetch ground control points for an arbitrary AOI and assess DEM accuracy, with r
 accuracy assessment, and produces the analysis and visualization.
 
 <p align="center">
-  <a href="docs/img/casagrande_control_map.jpg"><img src="docs/img/casagrande_control_map.jpg" width="35%" align="top" alt="Control map: five sources over the site hillshade"></a>
-  <a href="docs/img/casagrande_validation_dz_DTM.png"><img src="docs/img/casagrande_validation_dz_DTM.png" width="63%" align="top" alt="DTM validation map with per-segment statistics"></a>
+  <a href="https://raw.githubusercontent.com/uw-cryo/groundcontrol/main/docs/img/casagrande_control_map.jpg"><img src="https://raw.githubusercontent.com/uw-cryo/groundcontrol/main/docs/img/casagrande_control_map.jpg" width="35%" align="top" alt="Control map: five sources over the site hillshade"></a>
+  <a href="https://raw.githubusercontent.com/uw-cryo/groundcontrol/main/docs/img/casagrande_validation_dz_DTM.png"><img src="https://raw.githubusercontent.com/uw-cryo/groundcontrol/main/docs/img/casagrande_validation_dz_DTM.png" width="63%" align="top" alt="DTM validation map with per-segment statistics"></a>
 </p>
 
 *Casa Grande, AZ: control from five sources over the 3DEP hillshade (left) and the DTM
@@ -22,12 +22,12 @@ Install from a git tag and pin it. The schema is not frozen yet, so column names
 still change between minor versions.
 
 ```bash
-pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.5.0
+pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.6.0
 ```
 
 > ⚠️ `pip install groundcontrol` installs an **unrelated, abandoned** PyPI package, not
 > this library. Use the git URL. A conda-forge package is the planned channel; see
-> [install notes](docs/quickstart.md) for `--no-deps` installs and the `pyarrow` trap.
+> [install notes](https://github.com/uw-cryo/groundcontrol/blob/main/docs/quickstart.md) for `--no-deps` installs and the `pyarrow` trap.
 
 ## Quick start
 
@@ -50,7 +50,7 @@ groundcontrol-assess dem.tif --vdatum ellipsoid:itrf2014   # ellipsoidal heights
 groundcontrol-assess dem.tif --vdatum cop30                # a product preset
 ```
 
-See the [vertical datum field guide](docs/vdatum.md) for what common products are on.
+See the [vertical datum field guide](https://github.com/uw-cryo/groundcontrol/blob/main/docs/vdatum.md) for what common products are on.
 
 **Fetch control for an AOI.** A bbox, a vector file, or a raster footprint.
 
@@ -64,17 +64,20 @@ groundcontrol-fetch --aoi site.geojson --sources ngs,opus --out control.parquet
 ```python
 from groundcontrol.sources import fetch_control
 from groundcontrol.assess import assess_products
-from groundcontrol import io
+from groundcontrol import geodesy, io
 
 control, status = fetch_control("dsm.tif", sources=("3dep", "ngs", "opus", "faa"))
 io.write(control, "control.parquet", status=status)
+# The product's 3D frame, stated by you: its horizontal CRS plus what its heights are.
+# Here NAD83(2011) / UTM 12N with ellipsoidal heights.
+target_crs = geodesy.with_vdatum("EPSG:6341", "ellipsoid").to_wkt()
 sampled, stats, artifacts = assess_products(
-    control, {"DSM": "dsm.tif"}, target_crs=open("dsm_frame.wkt").read(),
+    control, {"DSM": "dsm.tif"}, target_crs=target_crs,
     outdir="out", site_name="mysite")
 ```
 
-Every option, AOI form and output file is described in the [CLI reference](docs/cli.md).
-The downstream-consumer pattern is in the [quickstart](docs/quickstart.md).
+Every option, AOI form and output file is described in the [CLI reference](https://github.com/uw-cryo/groundcontrol/blob/main/docs/cli.md).
+The downstream-consumer pattern is in the [quickstart](https://github.com/uw-cryo/groundcontrol/blob/main/docs/quickstart.md).
 
 ## What you get
 
@@ -88,7 +91,7 @@ Everything lands in one directory, prefixed by the site name.
 | `<site>_validation_dz_<NAME>.png` | the dz map over a hillshade with histograms, per product |
 | review sheets | the largest and smallest residuals as imagery, intensity and relief windows, to tell a bad control point from a DEM error |
 
-What these look like on a real site: [gallery](docs/gallery.md).
+What these look like on a real site: [gallery](https://github.com/uw-cryo/groundcontrol/blob/main/docs/gallery.md).
 
 ## Control sources
 
@@ -100,7 +103,7 @@ What these look like on a real site: [gallery](docs/gallery.md).
 | [Nevada Geodetic Laboratory](https://geodesy.unr.edu/) | `ngl` | Daily GNSS position time series for continuous and campaign stations from public archives, with MIDAS velocities and a catalog of equipment and earthquake steps | Global | 23,800 stations (8,100 in the US; 14,300 with data since 2025), MIDAS velocities for 20,000 |
 | [FAA National Airspace System Resources (NASR)](https://www.faa.gov/air_traffic/flight_info/aeronav/aero_data/NASR_Subscription/) | `faa` | Runway ends, displaced thresholds and helipads from the FAA 28-day airport database, each with its position source; surveyed points meet AC 150/5300-18C (±1 ft horizontal, ±0.25 ft vertical at 95%) | US: 50 states, DC, territories | 25,300 points at civil facilities, 10,600 of them surveyed |
 
-Details per source are in the [capabilities page](docs/features.md).
+Details per source are in the [capabilities page](https://github.com/uw-cryo/groundcontrol/blob/main/docs/features.md).
 
 ## Design principles
 
@@ -115,11 +118,11 @@ Details per source are in the [capabilities page](docs/features.md).
   station velocities or a plate-motion model, never across an earthquake step, and never
   inside a plate-fixed frame.
 - **Standards vocabulary.** Statistics follow ASPRS Positional Accuracy Standards Ed. 2
-  and the USGS Lidar Base Specification ([conventions](docs/accuracy_conventions.md)).
+  and the USGS Lidar Base Specification ([conventions](https://github.com/uw-cryo/groundcontrol/blob/main/docs/accuracy_conventions.md)).
 
 ## Status
 
-**v0.5.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
+**v0.6.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
 works end to end from the CLI and from Python. It is covered by 1284 offline tests on
 Python 3.10 and 3.12, and the geodesy core is adversarially audited with math checked
 against external oracles. The API may still move between minor versions; pin the tag.
@@ -127,19 +130,19 @@ against external oracles. The API may still move between minor versions; pin the
 Not yet implemented: horizontal accuracy measurement (the assessment samples DEM heights
 only), fetch-side landing in a target frame (landing happens in the assess step), a `user_points` source for your own checkpoint tables, accumulated per-point
 transform budgets, velocity-uncertainty propagation, and ICESat-2 as a dense control
-source. Details in the [capabilities page](docs/features.md#not-yet-implemented).
+source. Details in the [capabilities page](https://github.com/uw-cryo/groundcontrol/blob/main/docs/features.md#not-yet-implemented).
 
 ## Documentation
 
-- [CLI reference](docs/cli.md): every option, AOI form, product flag and output file
-- [Capabilities](docs/features.md): what each module does, in detail
-- [Quickstart](docs/quickstart.md): consuming groundcontrol from another project
-- [Gallery](docs/gallery.md): standard outputs on a real site
-- [Vertical datum field guide](docs/vdatum.md): what common products are really on
-- [Accuracy conventions](docs/accuracy_conventions.md): statistics and reporting
-- [Sampling definitions](docs/sampling.md): what each raster sampling mode computes
-- [CRS implementation](docs/crs_implementation.md): the geodesy directives and their verification
-- [Design plan](docs/plan.md) and [control sources survey](docs/control_sources_survey.md)
+- [CLI reference](https://github.com/uw-cryo/groundcontrol/blob/main/docs/cli.md): every option, AOI form, product flag and output file
+- [Capabilities](https://github.com/uw-cryo/groundcontrol/blob/main/docs/features.md): what each module does, in detail
+- [Quickstart](https://github.com/uw-cryo/groundcontrol/blob/main/docs/quickstart.md): consuming groundcontrol from another project
+- [Gallery](https://github.com/uw-cryo/groundcontrol/blob/main/docs/gallery.md): standard outputs on a real site
+- [Vertical datum field guide](https://github.com/uw-cryo/groundcontrol/blob/main/docs/vdatum.md): what common products are really on
+- [Accuracy conventions](https://github.com/uw-cryo/groundcontrol/blob/main/docs/accuracy_conventions.md): statistics and reporting
+- [Sampling definitions](https://github.com/uw-cryo/groundcontrol/blob/main/docs/sampling.md): what each raster sampling mode computes
+- [CRS implementation](https://github.com/uw-cryo/groundcontrol/blob/main/docs/crs_implementation.md): the geodesy directives and their verification
+- [Design plan](https://github.com/uw-cryo/groundcontrol/blob/main/docs/plan.md) and [control sources survey](https://github.com/uw-cryo/groundcontrol/blob/main/docs/control_sources_survey.md)
 
 ## Development
 
@@ -174,9 +177,9 @@ src/groundcontrol/
 
 Archived on Zenodo. The concept DOI below always resolves to the latest release, and each
 release also gets its own version DOI. Machine-readable metadata lives in
-[`CITATION.cff`](CITATION.cff) (GitHub's *Cite this repository* button reads it).
+[`CITATION.cff`](https://github.com/uw-cryo/groundcontrol/blob/main/CITATION.cff) (GitHub's *Cite this repository* button reads it).
 
-> Shean, D. (2026). *groundcontrol* (v0.5.0). Zenodo. https://doi.org/10.5281/zenodo.21846300
+> Shean, D. (2026). *groundcontrol* (v0.6.0). Zenodo. https://doi.org/10.5281/zenodo.21846300
 
 ## Origin
 

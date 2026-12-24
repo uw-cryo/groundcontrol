@@ -1,6 +1,6 @@
 # Quickstart — using groundcontrol from another project
 
-Status: **v0.5.0**, public and citable
+Status: **v0.6.0**, public and citable
 ([10.5281/zenodo.21846300](https://doi.org/10.5281/zenodo.21846300)). Pre-alpha: the
 schema is **not frozen** (open decisions D1–D6 in `plan.md`), so **pin the tag** and
 expect column renames before v1.
@@ -16,7 +16,7 @@ this one as a requirement until the name resolves.
 ## Install
 
 ```bash
-pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.5.0
+pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.6.0
 ```
 
 > ⚠️ **Do not run `pip install groundcontrol`.** An unrelated package of that name
@@ -28,7 +28,7 @@ Into an existing env that already satisfies every entry in `[project] dependenci
 second line imports every runtime dependency, which is exactly the check `--no-deps` skips:
 
 ```bash
-pip install --no-deps git+https://github.com/uw-cryo/groundcontrol.git@v0.5.0
+pip install --no-deps git+https://github.com/uw-cryo/groundcontrol.git@v0.6.0
 python -c "import groundcontrol.assess, groundcontrol.sample, groundcontrol.sources, groundcontrol.figures, pyarrow.parquet, scipy.interpolate, matplotlib_scalebar.scalebar"
 ```
 
@@ -42,7 +42,7 @@ For a **pixi** project, a git dependency is first-class — no index required:
 
 ```toml
 [pypi-dependencies]
-groundcontrol = { git = "https://github.com/uw-cryo/groundcontrol.git", tag = "v0.5.0" }
+groundcontrol = { git = "https://github.com/uw-cryo/groundcontrol.git", tag = "v0.6.0" }
 ```
 
 For co-development against a local checkout, `pip install --no-deps -e /path/to/groundcontrol`
@@ -67,7 +67,7 @@ still works — but pin the tag in anything reproducible.
   you and the library will not paper over.
 
 CLI equivalents (`groundcontrol-fetch`, `groundcontrol-assess`) accept the same forms;
-the README's *Usage* section lists the outputs.
+the README's *What you get* section lists the outputs.
 
 ## 1. Fetch control points for an AOI
 
@@ -115,11 +115,16 @@ Stage 1 above changes *frame*; it does not move a point from its `coord_epoch` t
 another epoch within a dynamic frame. That intra-frame move (`x += vel·Δt`, see
 `docs/crs_implementation.md` §1) is stage 2:
 
+The input must be in a dynamic frame (an ITRF or WGS 84 realization). Control landed
+in plate-fixed NAD83(2011), the default in §1, is refused: a plate-fixed frame moves with
+the plate, so its coordinates do not change with epoch. So fetch with a dynamic landing frame first:
+
 ```python
 from groundcontrol.crs import propagate_epoch, ITRF2020PMM
 
+dyn, _ = fetch_control("site_aoi.geojson", sources=("ngl",), landing_crs="EPSG:7912")
 # velocity ladder: per-point MIDAS (vel_e/n/u) -> plate model -> no-op + bound
-prop = propagate_epoch(gdf, target_epoch=2020.0,
+prop = propagate_epoch(dyn, target_epoch=2020.0,
                        plate_model=ITRF2020PMM("NOAM"))   # single-plate AOI
 # AOI straddles a plate boundary (San Andreas)? ITRF2020PMM(None) assigns each
 # point via the bundled PB2002 boundaries. Rows without any usable velocity stay
@@ -137,7 +142,9 @@ Composition order with stage 1 (the two orders commute to mm): run stage 2 in th
 (geographic) dynamic source frame first, then land:
 
 ```python
-prop = propagate_epoch(gdf, target_epoch=2020.0, plate_model=ITRF2020PMM("NOAM"))
+from groundcontrol.crs import land_horizontal
+
+prop = propagate_epoch(dyn, target_epoch=2020.0, plate_model=ITRF2020PMM("NOAM"))
 landed = land_horizontal(prop, target="EPSG:6318")   # tt = coord_epoch = 2020.0
 ```
 
@@ -151,7 +158,7 @@ out = sample_raster(pts, "dem.tif", col="height", diff=True)   # bilinear;
 # points must be in the raster CRS (asserted). radius=3.5 -> area-weighted median under
 # a disc of 3.5 m on the ground + <name>_nmad (roughness flag) + _n + _mean +
 # _valid_fraction; see docs/sampling.md for radius-choice guidance.
-dh = out["<raster> minus height"]
+dh = out["dem minus height"]   # "<raster name> minus <col>"; the name is the file stem
 stats = resid_stats(dh[robust_normalize(out, dh.name)])   # n/median/mean/nmad/std/rmse
 ```
 
@@ -170,12 +177,15 @@ CLI equivalent: `groundcontrol-fetch --aoi site_aoi.geojson --out control.parque
 ## 5. Assess a DEM end to end (bring your own)
 
 `assess_products` is steps 2–4 in one call, writing the assessed GeoParquet, the
-per-segment dual-track stats and the validation figures (README *What you get back*):
+per-segment dual-track stats and the validation figures (README *What you get*):
 
 ```python
 from groundcontrol.assess import assess_products
 
-target_crs = open("dsm_frame.wkt").read()      # the product's 3D CRS (see §0)
+from groundcontrol import geodesy
+
+# the product's 3D CRS (see §0), stated by you: horizontal CRS plus what the heights are
+target_crs = geodesy.with_vdatum("EPSG:6341", "ellipsoid").to_wkt()
 sampled, stats, artifacts = assess_products(
     gdf, {"DSM": "dsm.tif", "DTM": "dtm.tif"}, target_crs,
     outdir="out", site_name="mysite")
@@ -214,6 +224,7 @@ from groundcontrol.figures import point_context_gallery
 layers = [("ortho 0.5 m", "ortho.tif", "rgb"),
           ("intensity 1 m", "intensity.tif", "gray"),
           ("DSM relief", "dsm.tif", "relief")]
+# the subset must hold at least one point (here: FAA runway points, if the AOI has any)
 pages = point_context_gallery(sampled[sampled["source"] == "faa"], layers, "out",
                               "mysite", half_m=60, subset_tag="faa_runway",
                               class_col="point_type")

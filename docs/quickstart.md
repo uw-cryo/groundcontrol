@@ -161,13 +161,16 @@ landed = land_horizontal(prop, target="EPSG:6318")   # tt = coord_epoch = 2020.0
 from groundcontrol.sample import sample_raster
 from groundcontrol.accuracy import resid_stats, robust_normalize
 
-out = sample_raster(pts, "dem.tif", col="height", diff=True)   # bilinear;
-# points must be in the raster CRS (asserted). This call samples at the point only.
-# Adding radius=3.5 gives the area-weighted median under a disc of 3.5 m on the
-# ground, plus <name>_nmad (roughness flag), _n, _mean and _valid_fraction columns;
-# see docs/sampling.md for radius-choice guidance.
+# Points must be in the raster CRS (asserted). The default is bilinear at the point.
+out = sample_raster(pts, "dem.tif", col="height", diff=True)
 dh = out["dem minus height"]   # "<raster name> minus <col>"; the name is the file stem
 stats = resid_stats(dh[robust_normalize(out, dh.name)])   # n/median/mean/nmad/std/rmse
+
+# Radius mode: "dem" is the area-weighted median under a disc of 3.5 m on the ground,
+# and "dem minus height" uses that median. It adds dem_nmad (roughness flag), dem_n,
+# dem_mean and dem_valid_fraction. Radius mode changed in 0.6.0: see docs/sampling.md
+# for what changed and for radius-choice guidance.
+disc = sample_raster(pts, "dem.tif", col="height", diff=True, radius=3.5)
 ```
 
 ## 4. Export with provenance

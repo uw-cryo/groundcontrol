@@ -162,9 +162,10 @@ from groundcontrol.sample import sample_raster
 from groundcontrol.accuracy import resid_stats, robust_normalize
 
 out = sample_raster(pts, "dem.tif", col="height", diff=True)   # bilinear;
-# points must be in the raster CRS (asserted). radius=3.5 -> area-weighted median under
-# a disc of 3.5 m on the ground + <name>_nmad (roughness flag) + _n + _mean +
-# _valid_fraction; see docs/sampling.md for radius-choice guidance.
+# points must be in the raster CRS (asserted). This call samples at the point only.
+# Adding radius=3.5 gives the area-weighted median under a disc of 3.5 m on the
+# ground, plus <name>_nmad (roughness flag), _n, _mean and _valid_fraction columns;
+# see docs/sampling.md for radius-choice guidance.
 dh = out["dem minus height"]   # "<raster name> minus <col>"; the name is the file stem
 stats = resid_stats(dh[robust_normalize(out, dh.name)])   # n/median/mean/nmad/std/rmse
 ```

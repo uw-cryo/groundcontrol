@@ -66,6 +66,27 @@ def test_pep610_commit_when_not_a_checkout(monkeypatch):
     assert io.package_commit() == "a" * 40
 
 
+def test_a_revision_of_another_vcs_is_not_a_git_commit(monkeypatch):
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(io.subprocess, "run", no_git)
+
+    import groundcontrol
+
+    class Dist:
+        files = ["groundcontrol/__init__.py"]
+
+        def locate_file(self, f):
+            return Path(groundcontrol.__file__).parents[1] / f
+
+        def read_text(self, name):
+            return json.dumps({"url": "https://example.org/x",
+                               "vcs_info": {"vcs": "hg", "commit_id": "d" * 40}})
+    import importlib.metadata as md
+    monkeypatch.setattr(md, "distribution", lambda name: Dist())
+    assert io.package_commit() is None
+
+
 def test_a_shadowed_install_is_not_reported(monkeypatch, tmp_path):
     """Code imported from an untracked tree, with a git-URL install of the same name elsewhere."""
     def no_git(*a, **k):

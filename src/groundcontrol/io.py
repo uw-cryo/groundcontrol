@@ -82,7 +82,9 @@ def package_commit(name: str = "groundcontrol") -> str | None:
         if not any(Path(dist.locate_file(f)).resolve() == here for f in dist.files or ()):
             return None  # this distribution is not the code that is imported
         text = dist.read_text("direct_url.json")
-        return json.loads(text)["vcs_info"]["commit_id"] if text else None
+        vcs = json.loads(text)["vcs_info"] if text else {}
+        # PEP 610 also records Mercurial, Bazaar and Subversion revisions
+        return vcs["commit_id"] if vcs.get("vcs") == "git" else None
     except Exception:  # no distribution, no file, or not a VCS install
         return None
 

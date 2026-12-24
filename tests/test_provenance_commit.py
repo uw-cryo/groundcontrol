@@ -4,6 +4,7 @@ The version string alone cannot tell a tagged release from an untagged commit
 that still carries the previous version, so the record also holds the commit.
 """
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -13,13 +14,16 @@ import pytest
 from groundcontrol import io
 
 REPO = Path(io.__file__).resolve().parents[2]
+# git sets these for a hook; with them set, a git call here would act on the caller's repository
+_ENV = {k: v for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
 
 
 def _in_checkout():
     try:
         # the work tree must track the package: unpacked source inside another repo is not one
         subprocess.run(["git", "-C", str(Path(io.__file__).parent), "ls-files", "--error-unmatch",
-                        "io.py"], capture_output=True, check=True, timeout=10)
+                        "io.py"], capture_output=True, check=True, timeout=10, env=_ENV)
         return (REPO / "pyproject.toml").exists()
     except (OSError, subprocess.SubprocessError):
         return False
@@ -36,7 +40,7 @@ def test_environment_has_the_commit_key():
 @pytest.mark.skipif(not _in_checkout(), reason="not running from a git checkout")
 def test_checkout_reports_its_head():
     head = subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
-                          text=True, check=True).stdout.strip()
+                          text=True, check=True, env=_ENV).stdout.strip()
     assert io.package_commit().removesuffix("+dirty") == head
 
 
@@ -82,6 +86,7 @@ def test_a_shadowed_install_is_not_reported(monkeypatch, tmp_path):
     assert io.package_commit() is None
 
 
+@pytest.mark.skipif(not _in_checkout(), reason="not running from a git checkout")
 def test_unreadable_work_tree_state_gives_none(monkeypatch):
     """HEAD is read but the status call fails: no commit is reported as clean on a guess."""
     real = subprocess.run
@@ -110,22 +115,31 @@ def test_none_for_a_plain_install(monkeypatch):
         raise FileNotFoundError("git")
     monkeypatch.setattr(io.subprocess, "run", no_git)
 
+    import groundcontrol
+
     class Dist:
+        files = ["groundcontrol/__init__.py"]
+        asked = []
+
+        def locate_file(self, f):
+            return Path(groundcontrol.__file__).parents[1] / f
+
         def read_text(self, name):
+            self.asked.append(name)
             return None
     import importlib.metadata as md
     monkeypatch.setattr(md, "distribution", lambda name: Dist())
     assert io.package_commit() is None
+    assert Dist.asked == ["direct_url.json"]  # the owning distribution was asked, and has none
 
 
 def test_checkout_imported_through_pythonpath(tmp_path):
     """A package in a git work tree, found on sys.path with no install at all."""
-    import os
     import sys
     pkg = tmp_path / "src" / "gc_demo_pkg"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("x = 1\n")
-    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
+    env = dict(_ENV, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.org",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.org")
 
     def git(*a):

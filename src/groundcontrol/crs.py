@@ -2,8 +2,10 @@
 
 Implements the verified directives in docs/crs_implementation.md — the
 fail-loud transformer pattern (§2), decimal-year helpers (plan B9), and the
-two-stage epoch model (§1). Recipes follow uw-cryo/3D_CRS_Transformation_Resources;
-theory is cited there, not re-documented here.
+two-stage epoch model (§1). Recipes follow uw-cryo/3D_CRS_Transformation_Resources,
+except where docs/crs_implementation.md says a route differs (PROJ's EGM96
+route from NAVD88, behind the srtm and nasadem presets); theory is cited
+there, not re-documented here.
 
 TODO(D6): the tt rule (which epoch feeds the 4D time argument) is PROVISIONAL —
 see docs/crs_implementation.md §1. Validate numerically against the CRS fixtures
@@ -1308,8 +1310,8 @@ class DatasetFrame:
     Both PAM values mean the file is not safe to copy without its sidecar.
     ``'pam'`` is the normal state of a 3D projected product with ellipsoidal
     heights, not a sign of editing: GeoTIFF keys cannot carry that CRS, so
-    GDAL writes the 2D part in the file and the whole CRS in the sidecar;
-    2D and compound CRSs stay in the file.
+    GDAL writes the whole CRS in the sidecar and no CRS in the file (the
+    file alone reads as having none); 2D and compound CRSs stay in the file.
     What rasterio cannot see is not reported: a caller's own GDAL
     configuration that hides sidecars (``GDAL_PAM_ENABLED=NO``,
     ``GDAL_DISABLE_READDIR_ON_OPEN=EMPTY_DIR``) makes a sidecar-only file
@@ -2005,9 +2007,11 @@ def grid_convergence(crs_like, lon, lat, h=0.0):
     maps to (what a step along grid north does on the ground), the convention of
     the function this replaces downstream. Equals PROJ's ``meridian_convergence``
     for conformal projections; for a non-conformal one (Albers) PROJ reports the
-    grid angle of the true-north direction instead, a different angle by the
-    shear (~0.04 deg in CONUS Albers), and the grid +x direction is NOT this
-    angle plus 90 deg. Use :func:`grid_to_true_azimuth` for other directions.
+    grid angle of the true-north direction instead, a different angle by about
+    half the shear (0.32 deg at Cape Flattery, WA on EPSG:5070, where grid +x
+    and +y are 0.64 deg from perpendicular on the ground), and the grid +x
+    direction is NOT this angle plus 90 deg. Use :func:`grid_to_true_azimuth`
+    for other directions.
     """
     az = grid_to_true_azimuth(0.0, crs_like, lon, lat, h)
     return -((-az + 180.0) % 360.0 - 180.0)

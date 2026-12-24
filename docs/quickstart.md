@@ -66,6 +66,10 @@ still works — but pin the tag in anything reproducible.
   vertical datum = geoid-sized bias (~−30 m at Casa Grande), which the stats will show
   you and the library will not paper over.
 
+The examples below run in order. You supply the input files and three names:
+`nepal_aoi` (an AOI outside North America), `dem_crs_3d` (the DEM's 3D CRS) and
+`dem_epoch` (its epoch as a decimal year).
+
 CLI equivalents (`groundcontrol-fetch`, `groundcontrol-assess`) accept the same forms;
 the README's *What you get* section lists the outputs.
 
@@ -77,7 +81,7 @@ from groundcontrol.sources import fetch_control
 # AOI: bbox tuple, vector-file path, DEM/DSM/DTM raster path (footprint), or GeoDataFrame
 gdf, status = fetch_control("site_aoi.geojson", sources=("3dep", "ngs", "opus", "ngl"))
 gdf, status = fetch_control("dsm.tif", sources=("3dep", "ngs", "opus", "faa"))
-gdf, status = fetch_control(nepal_aoi, sources=("ngl",), landing_crs="EPSG:7912")
+nepal, nepal_status = fetch_control(nepal_aoi, sources=("ngl",), landing_crs="EPSG:7912")
 # ^ outside the NAD83 area of use, pick the horizontal landing frame (specific
 #   geographic realization only — no ensembles, no compound/projected; a 3D
 #   input lands at its 2D counterpart: EPSG:7912 -> EPSG:9000, heights untouched)
@@ -115,9 +119,11 @@ Stage 1 above changes *frame*; it does not move a point from its `coord_epoch` t
 another epoch within a dynamic frame. That intra-frame move (`x += vel·Δt`, see
 `docs/crs_implementation.md` §1) is stage 2:
 
-The input must be in a dynamic frame (an ITRF or WGS 84 realization). Control landed
-in plate-fixed NAD83(2011), the default in §1, is refused: a plate-fixed frame moves with
-the plate, so its coordinates do not change with epoch. So fetch with a dynamic landing frame first:
+The input should be in a dynamic frame (an ITRF or WGS 84 realization). Control landed
+in plate-fixed NAD83(2011), the default in §1, is refused when a row would move: the
+frame moves with the plate, so plate motion there is approximately zero. Real motion
+inside a plate-fixed frame, such as subsidence, needs `allow_static_frame=True`. So fetch
+with a dynamic landing frame first:
 
 ```python
 from groundcontrol.crs import propagate_epoch, ITRF2020PMM
@@ -127,9 +133,10 @@ dyn, _ = fetch_control("site_aoi.geojson", sources=("ngl",), landing_crs="EPSG:7
 prop = propagate_epoch(dyn, target_epoch=2020.0,
                        plate_model=ITRF2020PMM("NOAM"))   # single-plate AOI
 # AOI straddles a plate boundary (San Andreas)? ITRF2020PMM(None) assigns each
-# point via the bundled PB2002 boundaries. Rows without any usable velocity stay
-# put; their velocity·Δt bound lands in the durable `epoch_residual_m` column
-# (feeds the accuracy budget) plus the attrs['epoch_propagation'] report.
+# point via the bundled PB2002 boundaries. A row that would move and has no
+# usable velocity raises by default; with on_no_velocity="warn" it stays put and
+# its velocity·Δt bound lands in the durable `epoch_residual_m` column (feeds the
+# accuracy budget) plus the attrs['epoch_propagation'] report.
 # EARTHQUAKE STEPS: a row whose [coord_epoch, target_epoch] interval spans a
 # steps.txt earthquake (evidence rides in raw["eq_steps"] from the ngl source)
 # is NOT carried across it by secular velocity — left at its own epoch with an

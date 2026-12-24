@@ -40,26 +40,48 @@ def package_commit(name: str = "groundcontrol") -> str | None:
     that tracks it, whether it is imported through an editable install or through
     ``PYTHONPATH``): its HEAD, with ``+dirty`` appended when tracked files differ
     from it. Otherwise the installed distribution's ``direct_url.json`` (PEP 610),
-    which pip writes for an install from a git URL. A plain index or conda install
-    has neither, a missing package has neither, and the answer is then None.
+    which pip writes for an install from a git URL, used only when that
+    distribution owns the file that is imported: an install that a checkout on
+    ``PYTHONPATH`` shadows says nothing about the code that runs. A plain index or
+    conda install has neither, a missing package has neither, and the answer is
+    then None. So is the answer when the commit is found but the state of the work
+    tree cannot be read: a commit is never reported as clean on a guess.
+
+    The commit is read when the function is called. A checkout that moves under a
+    running process is reported at its new commit.
     """
     try:
         import importlib.util
-        origin = importlib.util.find_spec(name).origin
-        here = Path(origin).resolve()
+        here = Path(importlib.util.find_spec(name).origin).resolve()
+    except Exception:  # not importable, or no file behind the module
+        return None
+    try:
+        # the caller's GIT_DIR (set inside a git hook) must not redirect the question
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
 
         def git(*a):
-            return subprocess.run(("git", "-C", str(here.parent), *a), capture_output=True,
-                                  text=True, timeout=10, check=True).stdout.strip()
-        # only a checkout of this package: the work tree must track this file
+            return subprocess.run(("git", "--no-optional-locks", "-C", str(here.parent), *a),
+                                  capture_output=True, text=True, timeout=10, check=True,
+                                  env=env).stdout.strip()
+        # a work tree must track this file; one that merely contains it does not count
         git("ls-files", "--error-unmatch", here.name)
-        head = git("rev-parse", "HEAD")
-        return head + ("+dirty" if git("status", "--porcelain", "--untracked-files=no") else "")
-    except Exception:  # not importable, no git, not a work tree, or git failed
-        pass
+        tracked = True
+    except Exception:  # no git, not a work tree, or the file is not tracked
+        tracked = False
+    if tracked:
+        try:
+            head = git("rev-parse", "HEAD")
+            return head + ("+dirty" if git("status", "--porcelain", "--untracked-files=no")
+                           else "")
+        except Exception:  # the commit or the work tree state could not be read
+            return None
     try:
         from importlib.metadata import distribution
-        text = distribution(name).read_text("direct_url.json")
+        dist = distribution(name)
+        if not any(Path(dist.locate_file(f)).resolve() == here for f in dist.files or ()):
+            return None  # this distribution is not the code that is imported
+        text = dist.read_text("direct_url.json")
         return json.loads(text)["vcs_info"]["commit_id"] if text else None
     except Exception:  # no distribution, no file, or not a VCS install
         return None

@@ -17,8 +17,9 @@ REPO = Path(io.__file__).resolve().parents[2]
 
 def _in_checkout():
     try:
-        subprocess.run(["git", "-C", str(REPO), "rev-parse", "HEAD"], capture_output=True,
-                       check=True, timeout=10)
+        # the work tree must track the package: unpacked source inside another repo is not one
+        subprocess.run(["git", "-C", str(Path(io.__file__).parent), "ls-files", "--error-unmatch",
+                        "io.py"], capture_output=True, check=True, timeout=10)
         return (REPO / "pyproject.toml").exists()
     except (OSError, subprocess.SubprocessError):
         return False
@@ -44,7 +45,14 @@ def test_pep610_commit_when_not_a_checkout(monkeypatch):
         raise FileNotFoundError("git")
     monkeypatch.setattr(io.subprocess, "run", no_git)
 
+    import groundcontrol
+
     class Dist:
+        files = ["groundcontrol/__init__.py"]
+
+        def locate_file(self, f):
+            return Path(groundcontrol.__file__).parents[1] / f
+
         def read_text(self, name):
             assert name == "direct_url.json"
             return json.dumps({"url": "https://example.org/x.git",
@@ -52,6 +60,49 @@ def test_pep610_commit_when_not_a_checkout(monkeypatch):
     import importlib.metadata as md
     monkeypatch.setattr(md, "distribution", lambda name: Dist())
     assert io.package_commit() == "a" * 40
+
+
+def test_a_shadowed_install_is_not_reported(monkeypatch, tmp_path):
+    """Code imported from an untracked tree, with a git-URL install of the same name elsewhere."""
+    def no_git(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(io.subprocess, "run", no_git)
+
+    class Dist:
+        files = ["groundcontrol/__init__.py"]
+
+        def locate_file(self, f):
+            return tmp_path / "site-packages" / f
+
+        def read_text(self, name):
+            return json.dumps({"url": "https://example.org/x.git",
+                               "vcs_info": {"vcs": "git", "commit_id": "b" * 40}})
+    import importlib.metadata as md
+    monkeypatch.setattr(md, "distribution", lambda name: Dist())
+    assert io.package_commit() is None
+
+
+def test_unreadable_work_tree_state_gives_none(monkeypatch):
+    """HEAD is read but the status call fails: no commit is reported as clean on a guess."""
+    real = subprocess.run
+
+    def run(cmd, *a, **k):
+        if "status" in cmd:
+            raise subprocess.TimeoutExpired(cmd, 10)
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(io.subprocess, "run", run)
+
+    class Dist:
+        files = ["groundcontrol/__init__.py"]
+
+        def locate_file(self, f):
+            return Path(io.__file__).parents[1] / f
+
+        def read_text(self, name):
+            return json.dumps({"vcs_info": {"vcs": "git", "commit_id": "c" * 40}})
+    import importlib.metadata as md
+    monkeypatch.setattr(md, "distribution", lambda name: Dist())
+    assert io.package_commit() is None
 
 
 def test_none_for_a_plain_install(monkeypatch):

@@ -73,7 +73,10 @@ Key semantics (the conflation plan Appendix B2 warns about):
   for dynamic ITRF/IGS frames; **QC role:** `coord_epoch ≠ frame_epoch` on a plate-fixed frame
   flags an unreduced position); `measurement_datetime` (datetime64, UTC — human-friendly) +
   derived `measurement_epoch` (decimal year) — temporal filtering and uncertainty. None of these
-  is the EPSG operation's fixed `t_epoch` parameter. OPUS output populates them differently
+  is the EPSG operation's fixed `t_epoch` parameter. The `frame_epoch` column is also not WKT's
+  `FRAMEEPOCH`: WKT uses that keyword for the epoch of a *dynamic* frame's definition, while this
+  column holds the reference epoch of a plate-fixed realization and is NaN for dynamic frames.
+  OPUS output populates them differently
   across its two lines for the same mark/session (NAD83(2011): 2010.00/2010.00/2025-03-12;
   ITRF2014: NaN/2025.19/2025-03-12) — collapse any pair and one row is unrepresentable.
   Preserve-more principle: NaN where unknown rather than dropped — future transformations (PROJ

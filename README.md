@@ -123,7 +123,7 @@ Details per source are in the [capabilities page](https://github.com/uw-cryo/gro
 ## Status
 
 **v0.6.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
-works end to end from the CLI and from Python. It is covered by 1287 offline tests on
+works end to end from the CLI and from Python. It is covered by 1720 offline tests on
 Python 3.10 and 3.12, and the geodesy core is adversarially audited with math checked
 against external oracles. The API may still move between minor versions; pin the tag.
 
@@ -141,6 +141,8 @@ source. Details in the [capabilities page](https://github.com/uw-cryo/groundcont
 - [Vertical datum field guide](https://github.com/uw-cryo/groundcontrol/blob/main/docs/vdatum.md): what common products are really on
 - [Accuracy conventions](https://github.com/uw-cryo/groundcontrol/blob/main/docs/accuracy_conventions.md): statistics and reporting
 - [Sampling definitions](https://github.com/uw-cryo/groundcontrol/blob/main/docs/sampling.md): what each raster sampling mode computes
+- [Coordinate conversion](https://github.com/uw-cryo/groundcontrol/blob/main/docs/transform.md): height and frame conversion with one selection rule and a record (experimental)
+- [Ground motion between epochs](https://github.com/uw-cryo/groundcontrol/blob/main/docs/motion.md): points moved to the epoch of a reference surface, with a record of what motion was removed (experimental)
 - [CRS implementation](https://github.com/uw-cryo/groundcontrol/blob/main/docs/crs_implementation.md): the geodesy directives and their verification
 - [Design plan](https://github.com/uw-cryo/groundcontrol/blob/main/docs/plan.md) and [control sources survey](https://github.com/uw-cryo/groundcontrol/blob/main/docs/control_sources_survey.md)
 

@@ -131,7 +131,7 @@ module/structure below is the *target* — Increment 1 only needs schema, crs (m
 2. **groundcontrol stays generic.** The ASP-pipeline GCP/match glue
    (`assign_gcp_sigmas.py`, `normalize_gcps_per_tile.py`, `rotate_matches_gcps.py`,
    `geojson_to_camgen.py`, `plot_gcp_offsets.py`, `eval_gcp_geometry.py`, `dem2gcp`
-   orchestration) **stays in `kh9pc_stereo`**. Only their *generic* sub-logic (point sampling,
+   orchestration) **stays in a private pipeline**. Only their *generic* sub-logic (point sampling,
    NMAD) is re-expressed as clean library functions here.
 3. **v1 assesses DEMs (raster sampling).** Point-cloud (PDAL/COPC/laspy) support is a
    documented follow-on with a stub module + optional extra.
@@ -483,7 +483,7 @@ vertical frame.
 **Generic sub-logic re-expressed (NOT moved) from kh9 scripts:**
 - The `sample()` + `nmad()` helpers inside `casagrande/eval_gcp_geometry.py` are duplicated by
   the upstream versions above — implement once in `sample.py`/`accuracy.py`; the ASP pointmap
-  script itself stays in kh9pc_stereo.
+  script itself stays in a private pipeline.
 
 **Docs/reference to carry over:**
 - the private repo's `crs_datum_epochs.md` → `docs/crs_datum_epochs.md` (datum/epoch handling reference);

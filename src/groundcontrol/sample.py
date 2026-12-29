@@ -16,8 +16,8 @@ API differences from the snapshot (Increment-1 port contract): the caller's
 GeoDataFrame is never mutated — a copy with the new column(s) is returned;
 CRS agreement between points and raster is asserted (the plan's
 vertical-datum-reconciliation step 3: never silently mis-sample) with a
-loudly-logged ``check_crs=False`` escape hatch; the parallel ThreadPool
-variant is deferred.
+loudly-logged ``check_crs=False`` escape hatch. ``workers=`` reads the point
+modes on a thread pool; the neighborhood samplers read on one thread.
 
 Beyond the snapshot: :func:`sample_kernel` returns area-weighted statistics over
 a rectangle or an ellipse of stated ground size around each point, and the
@@ -48,10 +48,13 @@ nothing here reads them.
 
 from __future__ import annotations
 
+import copy
 import logging
 import numbers
 import os
 import warnings
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -71,10 +74,6 @@ from groundcontrol.crs import (compare_frames, geographic_jacobian, grid_jacobia
 
 logger = logging.getLogger(__name__)
 logger.addHandler(logging.NullHandler())
-
-#: slack on the closed bound of a radius, as a fraction of the radius: a pixel center
-#: exactly on the circle is inside where the coordinates resolve the slack (not for a
-#: pixel that is small against the coordinate: see docs/sampling.md)
 
 #: sampling method -> pixel halo added around each tile read (plan B11).
 METHOD_HALO = {"nearest": 0, "linear": 2}
@@ -244,6 +243,8 @@ class _Grid:
         self._ds = None
         self._own = False
         self._env = None
+        self._path = None
+        self._caller_env = False
         self._arr = None
         self._xc = self._yc = None
         self.extra_nodata = []
@@ -271,10 +272,14 @@ class _Grid:
         if not _is_remote(path) and os.path.exists(path + ".aux.xml"):
             logger.info("sidecar %s present; its georeferencing and nodata are read",
                         os.path.basename(path + ".aux.xml"))
+        # rasterio keeps an Env's options per thread (process-wide only from the main
+        # thread), so a caller's Env cannot be relied on to reach other threads
+        self._caller_env = rasterio.env.hasenv()
         self._env = rasterio.Env(**_PATH_ENV)
         self._env.__enter__()
         ds = rasterio.open(path)
         self._own = True
+        self._path = path
         return ds
 
     def _set_dataset(self, ds):
@@ -389,6 +394,48 @@ class _Grid:
             du = (x - self.c) / self.a - col
             dv = (y - self.f) / self.e - row
         return row, col, du, dv, inb
+
+    @property
+    def threadable(self) -> bool:
+        """Whether several threads may read at once: an in-memory array, or a file
+        this reader opened by path with no ``rasterio.Env`` of the caller's active.
+
+        A dataset the caller opened is one GDAL handle, which is not safe to read
+        from two threads, and it is not reopened here because the caller's open
+        options are not known. Under a caller's ``rasterio.Env`` the options and
+        credentials in force do not reach other threads, so a thread could open
+        the file differently, or fail to."""
+        return self._ds is None or (self._path is not None and not self._caller_env)
+
+    @contextmanager
+    def thread_reader(self):
+        """A reader for the calling thread, to be used and closed in that thread.
+
+        A file is opened again from its path, under the same GDAL configuration
+        as the first handle, so each thread has its own. The new handle must
+        report the first handle's size, geotransform, CRS and nodata, or the read
+        stops: point positions were indexed on the first. An in-memory array is
+        shared: its window slices are reads of one numpy array."""
+        if self._ds is None:
+            yield self
+            return
+        if not self.threadable:
+            raise RuntimeError("this raster source cannot be read from several threads")
+        with rasterio.Env(**_PATH_ENV), rasterio.open(self._path) as ds:
+            first = self._ds
+            same_nodata = ds.nodata == first.nodata or (
+                ds.nodata is not None and first.nodata is not None
+                and np.isnan(ds.nodata) and np.isnan(first.nodata))
+            if (ds.shape != first.shape or ds.transform != first.transform
+                    or ds.crs != first.crs or not same_nodata or ds.count != first.count):
+                raise RuntimeError(
+                    f"{self._path!r} opened in a worker thread does not match the first open "
+                    f"(size {ds.shape} / {first.shape}, geotransform {tuple(ds.transform)[:6]} / "
+                    f"{tuple(first.transform)[:6]}, nodata {ds.nodata} / {first.nodata}); "
+                    "use workers=1")
+            g = copy.copy(self)
+            g._ds, g._own, g._env = ds, False, None
+            yield g
 
     def close(self):
         if self._own and self._ds is not None:
@@ -709,25 +756,62 @@ def _open_checked(r, points_crs, check_crs, declared_crs, height_kind=None,
     return grid
 
 
-def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int):
-    """The point modes on a checked grid: one value per point."""
+def _check_workers(workers) -> int:
+    if isinstance(workers, bool) or not isinstance(workers, numbers.Integral) or workers < 1:
+        raise ValueError(f"workers must be an integer of 1 or more, got {workers!r}")
+    return int(workers)
+
+
+def _points_core(grid: _Grid, xs_pt, ys_pt, method: str, block: int, workers: int = 1):
+    """The point modes on a checked grid: one value per point.
+
+    The read groups do not depend on ``workers``, and each point's value comes
+    from its own group's window alone, so the values are the same for any
+    ``workers``. With more than one worker the groups are dealt out to that many
+    threads, each with its own file handle.
+    """
+    workers = _check_workers(workers)
     n_pt = len(xs_pt)
     vals = np.full(n_pt, np.nan, dtype="float64")
     halo_c = halo_r = METHOD_HALO[method]
     rows, cols, _, _, inb = grid.index(xs_pt, ys_pt)
-    if inb.any():
-        for idx, rr0, rr1, cc0, cc1 in _point_windows(
-                rows, cols, np.where(inb)[0], halo_r, halo_c, grid.H, grid.W, block):
-            arr = grid.read(rr0, rr1, cc0, cc1)
+    if not inb.any():
+        return vals
+    groups = _point_windows(rows, cols, np.where(inb)[0], halo_r, halo_c, grid.H, grid.W, block)
+
+    def run(reader, some):
+        for idx, rr0, rr1, cc0, cc1 in some:
+            arr = reader.read(rr0, rr1, cc0, cc1)
             if method == "nearest":
                 # the containing pixel by the raster's own index rule, read from the
                 # window as stored: no nearest-center search, so a point on a pixel
                 # edge gets one pixel whatever else the window holds
                 vals[idx] = arr[rows[idx] - rr0, cols[idx] - cc0]
                 continue
-            xc, yc = grid.centers(rr0, rr1, cc0, cc1)
+            xc, yc = reader.centers(rr0, rr1, cc0, cc1)
             arr, xc, yc = _ascending(arr, xc, yc)
             vals[idx] = _bilinear(arr, xc, yc, xs_pt[idx], ys_pt[idx])
+
+    if workers > 1 and not grid.threadable:
+        logger.info("workers=%d: read on one thread, because the raster is an open dataset or "
+                    "a rasterio.Env of the caller's is active; pass the path, outside any Env, "
+                    "to read on several", workers)
+        workers = 1
+    if workers == 1:
+        run(grid, groups)
+        return vals
+    groups = list(groups)
+    # largest reads first, dealt round the threads, so no thread gets all the big ones
+    groups.sort(key=lambda g: -((g[2] - g[1]) * (g[4] - g[3])))
+    shares = [groups[i::workers] for i in range(min(workers, len(groups)))]
+
+    def thread(some):
+        with grid.thread_reader() as reader:      # opened and closed in this thread
+            run(reader, some)
+
+    with ThreadPoolExecutor(max_workers=len(shares)) as pool:
+        for f in [pool.submit(thread, some) for some in shares]:
+            f.result()                            # re-raises a thread's error here
     return vals
 
 
@@ -752,7 +836,8 @@ def _bilinear(arr, xc, yc, xq, yq):
 
 def sample_points(r, x, y, *, points_crs, method: str = "linear",
                   block: int = 4096, check_crs: bool = True, declared_crs=None,
-                  height_kind: str | None = None, allow_vertical_mismatch: bool = False) -> dict:
+                  height_kind: str | None = None, allow_vertical_mismatch: bool = False,
+                  workers: int = 1) -> dict:
     """:func:`sample_raster` for coordinate arrays: no GeoDataFrame in or out.
 
     The same modes, checks and numbers as :func:`sample_raster` (it is the
@@ -799,13 +884,23 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
     values, the file's per-dataset mask band and a DataArray's own nodata.
     When the raster reports no CRS, ``declared_crs`` is taken as its CRS, and
     that is logged.
+
+    ``workers`` is the number of threads that read and interpolate. The values
+    do not depend on it. Each thread opens the file itself, so it applies to a
+    path, to a lazy DataArray and to an in-memory array. An open dataset is read
+    on one thread, and so is any source while a ``rasterio.Env`` of the caller's
+    is active, because its options and credentials do not reach other threads.
+    Each thread holds its own window, so peak memory grows with ``workers``.
+    Keep ``workers`` times GDAL's own threads within the cores that are free:
+    nothing here sizes it for you.
     """
     _check_mode(method, None)
+    workers = _check_workers(workers)
     x, y = _xy_arrays(x, y)
     grid = _open_checked(r, points_crs, check_crs, declared_crs, height_kind,
                          allow_vertical_mismatch)
     try:
-        res = _points_core(grid, x, y, method, block)
+        res = _points_core(grid, x, y, method, block, workers)
     finally:
         grid.close()
     return {"value": res}
@@ -814,7 +909,7 @@ def sample_points(r, x, y, *, points_crs, method: str = "linear",
 def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: bool = False,
                   block: int = 4096, check_crs: bool = True, radius=None,
                   declared_crs=None, height_kind: str | None = None,
-                  allow_vertical_mismatch: bool = False):
+                  allow_vertical_mismatch: bool = False, workers: int = 1):
     """Sample raster ``r`` at the points of ``gdf``; return a copy with new column(s).
 
     Parameters
@@ -846,6 +941,9 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         neighborhood median in radius mode).
     block : int
         Tile size in pixels for the windowed path.
+    workers : int
+        Threads that read the point modes, as in :func:`sample_points`. The
+        values do not depend on it. Radius mode reads on one thread.
     check_crs : bool
         Require point/raster CRS agreement (default). ``False`` skips the
         check with a loud warning — expert use only.
@@ -899,6 +997,7 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         ``<name>_n``, ``<name>_mean`` and ``<name>_valid_fraction`` alongside.
     """
     _check_mode(method, radius)
+    workers = _check_workers(workers)
     grid = _open_checked(r, gdf.crs, check_crs, declared_crs, height_kind,
                          allow_vertical_mismatch, require_points_crs=False)
     try:
@@ -907,7 +1006,7 @@ def sample_raster(gdf, r, col: str = "height", method: str = "linear", diff: boo
         xs_pt = out.geometry.x.to_numpy(dtype="float64")
         ys_pt = out.geometry.y.to_numpy(dtype="float64")
         if radius is None:
-            vals = _points_core(grid, xs_pt, ys_pt, method, block)
+            vals = _points_core(grid, xs_pt, ys_pt, method, block, workers)
         else:
             n_pt = len(xs_pt)
             k = _kernel_core(grid, xs_pt, ys_pt, "ellipse", np.full(n_pt, 2.0 * radius),

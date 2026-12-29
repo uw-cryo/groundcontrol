@@ -102,6 +102,16 @@ to 2^53. It never interpolates, and no vertical or unit conversion is applied to
 Missing data and points off the raster both return NaN. A caller that must tell them apart
 reads the dataset's nodata value and tests the raster bounds.
 
+`workers=` sets the number of threads that read and interpolate the point values. The default
+is 1. The values do not depend on `workers`. Each thread opens the file itself, so `workers`
+applies when the raster is given as a path, a lazy DataArray or an in-memory array. An open
+rasterio dataset is one handle and is read on one thread. A call made inside the caller's own
+`rasterio.Env` is also read on one thread, because the options and credentials of that
+environment do not reach other threads. Radius mode, `sample_kernel` and `sample_gradient`
+read on one thread. Each thread holds its own window, so peak memory grows with `workers`.
+The sampler does not choose `workers` for you: keep `workers` times GDAL's own threads within
+the cores that are free.
+
 Class and mask rasters need `method="nearest"`, never the default. Bilinear interpolation
 between classes 10 and 20 returns 15.
 

@@ -153,6 +153,15 @@ def _file_info(path: Path, text: str) -> dict:
                                            time.gmtime(os.path.getmtime(path)))}
 
 
+def _no_stations(frame) -> pd.DataFrame:
+    """A station table with no station, for a call that consults none."""
+    none = pd.DataFrame({"sta": pd.Series(dtype=object),
+                         **{c: pd.Series(dtype="float64")
+                            for c in ("lon", "lat", "vel_e", "vel_n", "vel_u")}})
+    none.attrs["frame"] = _frame_name(frame or "IGS14")
+    return none
+
+
 def _station_table(stations, station_frame, network) -> tuple[pd.DataFrame, dict]:
     """The station velocity table and where it came from."""
     from .sources import ngl
@@ -684,15 +693,27 @@ def to_frame_at_epoch(x, y, z, *, src_crs, dst_crs, coord_epoch, target_epoch,
             f"runs between {src.name!r} and {dst.name!r}: the points are moved in that frame "
             "alone, so the named operation cannot be used.", {})
 
-    table, st_info = _station_table(stations, station_frame, network)
-    n_table = int(len(table))
-    if min_duration_yr is not None:
-        if "duration_yr" not in table.columns:
-            raise ValueError("min_duration_yr needs a duration_yr column in the station table")
-        table = table[pd.to_numeric(table["duration_yr"], errors="coerce") >= min_duration_yr]
+    ok = finite_in & np.isfinite(ce)
+    # the default station table is read (and fetched, where no copy is cached) only when a row
+    # needs a velocity: a row at the target epoch with no survey date to go to needs none
+    wanted = ok & (target_epoch - ce != 0.0)
+    if survey is not None:
+        wanted |= ok & np.isfinite(survey) & (survey - ce != 0.0)
+    if stations is None and not wanted.any():
+        table, st_info = _station_table(_no_stations(station_frame), None, network)
+        st_info = {**st_info, "source": "none: no row needed a station velocity"}
+        n_table = 0
+    else:
+        table, st_info = _station_table(stations, station_frame, network)
+        n_table = int(len(table))
+        if min_duration_yr is not None:
+            if "duration_yr" not in table.columns:
+                raise ValueError("min_duration_yr needs a duration_yr column in the station "
+                                 "table")
+            table = table[pd.to_numeric(table["duration_yr"], errors="coerce")
+                          >= min_duration_yr]
 
     # leg 1: to the geographic form of the dynamic frame, each point at its own epoch
-    ok = finite_in & np.isfinite(ce)
     lon, lat, h = (np.full(n, np.nan) for _ in range(3))
     leg1 = None
     if ok.any():
@@ -1578,10 +1599,7 @@ def to_reference(x, y, z, *, src_crs, dst_crs, coord_epoch, target_epoch, motion
     if use_observed:
         if stations_off:
             # no station is consulted: an empty table leaves every row to the plate model
-            none = pd.DataFrame({"sta": pd.Series(dtype=object),
-                                 **{c: pd.Series(dtype="float64")
-                                    for c in ("lon", "lat", "vel_e", "vel_n", "vel_u")}})
-            none.attrs["frame"] = _frame_name(kwargs.get("station_frame") or "IGS14")
+            none = _no_stations(kwargs.get("station_frame"))
             kwargs = {**kwargs, "stations": none, "station_frame": None,
                       "on_unmoved": "nan", "allow_mixed_tiers": True}
             kwargs.pop("min_duration_yr", None)      # a screen on stations, and none is used

@@ -315,3 +315,25 @@ def test_chunks_merge_when_one_crs_was_built_in_different_ways(code):
                                    target_epoch=2010.0, motion="rigid")[1])
     assert len({r["target_crs_wkt"] for r in recs}) > 1
     assert M.merge_records(recs)["n_points"] == 8
+
+
+def test_no_station_table_is_read_when_no_row_needs_a_velocity(tmp_path, monkeypatch):
+    # an empty cache with the network off: reading the default table would be refused
+    monkeypatch.setenv("GROUNDCONTROL_CACHE_DIR", str(tmp_path))
+    lon, lat, h = np.array([-122.3, -122.2]), np.array([37.7, 37.8]), np.array([10.0, 20.0])
+    kw = dict(src_crs=ITRF2014, dst_crs=NAD83, target_epoch=2010.0, network=False)
+    with pytest.raises(M.MotionUnavailable) as err:
+        M.to_frame_at_epoch(lon, lat, h, coord_epoch=2020.0, **kw)
+    assert err.value.reason == "station_table_missing"
+    # every row already at the target epoch
+    (x, y, z), rec = M.to_frame_at_epoch(lon, lat, h, coord_epoch=2010.0, **kw)
+    assert rec["tiers"]["no_move_needed"] == 2 and np.isfinite(x).all()
+    assert rec["stations"]["source"].startswith("none")
+    # no row that can be converted
+    nan = np.full(2, np.nan)
+    (x, y, z), rec = M.to_frame_at_epoch(nan, nan, nan, coord_epoch=2020.0, on_unmoved="nan", **kw)
+    assert np.isnan(x).all() and rec["stations"]["source"].startswith("none")
+    # a survey date to go to is a reason to read it
+    with pytest.raises(M.MotionUnavailable) as err:
+        M.to_frame_at_epoch(lon, lat, h, coord_epoch=2010.0, survey_epoch=2015.0, **kw)
+    assert err.value.reason == "station_table_missing"

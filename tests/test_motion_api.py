@@ -5,6 +5,7 @@ import pyproj
 import pytest
 
 from _motion_helpers import FAR, ITRF2014, NAD83, Plate, _points, _stations
+from _grids import G18, needs_grids
 from groundcontrol import motion as M
 from groundcontrol import motion_state as S
 from groundcontrol import transform as T
@@ -288,21 +289,29 @@ def test_merge_refuses_two_crs_that_share_a_name():
         M.merge_records([a, b])
     merged = M.merge_records([a, rec(CRS.from_epsg(7912), CRS.from_wkt(wkt))])
     assert merged["n_points"] == 8
-    for key in ("source_crs_sha256", "target_crs_sha256"):
-        assert merged[key] == a[key] == a["observed"][key] and len(a[key]) == 64
+    for key in ("source_crs_wkt", "target_crs_wkt"):
+        assert merged[key] == a[key] == a["observed"][key]
+        assert CRS.from_wkt(a[key]).name == a[key.removesuffix("_wkt")]
     with pytest.raises(ValueError, match="different definitions"):
         M.merge_records([merged, b])
-    # a record without the digests is compared by name, and the merged one keeps the known ones
-    bare = {k: v for k, v in b.items() if not k.endswith("_sha256")}
-    assert M.merge_records([bare, a])["target_crs_sha256"] == a["target_crs_sha256"]
-    assert M.merge_records([bare, bare])["target_crs_sha256"] is None
+    # a record without the definitions is compared by name, and the merged one keeps the known
+    bare = {k: v for k, v in b.items() if not k.endswith("_wkt")}
+    assert M.merge_records([bare, a])["target_crs_wkt"] == a["target_crs_wkt"]
+    assert M.merge_records([bare, bare])["target_crs_wkt"] is None
 
 
-@pytest.mark.parametrize("code", ["EPSG:6319", "EPSG:9989", "EPSG:6339", "EPSG:6318+5703",
-                                  "EPSG:32610+3855"])
-def test_the_digest_is_of_the_crs_and_not_of_how_it_was_built(code):
+@needs_grids(G18)
+@pytest.mark.parametrize("code", ["EPSG:6318+5703", "EPSG:6339+5703", "EPSG:6350+5703"])
+def test_chunks_merge_when_one_crs_was_built_in_different_ways(code):
+    # a CRS read back from a file comes as WKT of another version than pyproj writes
     from pyproj import CRS
+    from pyproj.enums import WktVersion
     crs = CRS(code)
-    built = [CRS.from_wkt(crs.to_wkt()), CRS.from_wkt(crs.to_wkt(pretty=True)),
-             CRS.from_json(crs.to_json())]
-    assert {M._crs_sha256(c) for c in built} == {M._crs_sha256(crs)}
+    lon, lat, h = (np.array([-122.3, -122.2]), np.array([37.7, 37.8]), np.array([10.0, 20.0]))
+    recs = []
+    for dst in (code, CRS.from_wkt(crs.to_wkt(WktVersion.WKT2_2015)),
+                CRS.from_wkt(crs.to_wkt(WktVersion.WKT1_GDAL)), CRS.from_json(crs.to_json())):
+        recs.append(M.to_reference(lon, lat, h, src_crs=ITRF2014, dst_crs=dst, coord_epoch=2022.0,
+                                   target_epoch=2010.0, motion="rigid")[1])
+    assert len({r["target_crs_wkt"] for r in recs}) > 1
+    assert M.merge_records(recs)["n_points"] == 8

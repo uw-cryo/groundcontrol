@@ -186,18 +186,18 @@ differ. The lines are constants in `motion_state.STATE`; a caller prints them as
 | `EARTHQUAKE STEPS NOT MODELED`, `EARTHQUAKE STEPS NOT CHECKED` | Steps inside the interval, or no step catalog could be read. |
 | `POINTING NOT CORRECTED` | No geolocation correction was applied. |
 
-The two `UP MOTION` lines about a correction count only the rows whose heights the station up
-rate moved. A row that was already at the target epoch is not in them.
+The two `UP MOTION` lines about a correction count only the rows the station route moved. A
+row that was already at the target epoch and has no survey date is not in them.
 
 ## CRS identity in the record
 
 `source_crs` and `target_crs` hold the names of the two CRSs. Two CRSs can share a name and
 have different definitions, such as a projected CRS with another false easting. The records of
-`to_reference` and `to_frame_at_epoch` therefore also hold `source_crs_sha256` and
-`target_crs_sha256`. Each is the SHA-256 of the whole CRS definition without its identifiers,
-usage and remarks, and is the same for one CRS built from a code, from its WKT or from its
-JSON. `merge_records` refuses records whose digests differ, and the merged record carries the
-digests. A record without them is compared by name.
+`to_reference` and `to_frame_at_epoch` therefore also hold `source_crs_wkt` and
+`target_crs_wkt`, the whole definitions as WKT. `merge_records` compares them as CRSs, because
+one CRS read back from a file has other WKT text than the same CRS built from its code. It
+refuses records whose CRSs differ, and the merged record carries the WKT of the first record.
+A record without them is compared by name.
 
 ## Refusals
 

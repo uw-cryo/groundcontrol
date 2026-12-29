@@ -258,7 +258,8 @@ def residual_motion_terms(record: dict | None, *, intraplate_velocity_enu=None,
 
     flags = record.get("velocity_flags") or {}
     n_rows = flags.get("n_rows", 0)
-    moved = flags.get("moved", n_rows) if flags else None      # None: no counts, whole group
+    # None: no counts, so a line is for the whole group
+    moved = flags.get("moved", flags.get("n_rows"))
     state = []
     rows: dict = {}
 

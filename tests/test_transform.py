@@ -173,6 +173,10 @@ def test_the_area_of_0_to_360_longitudes_is_that_of_the_same_places():
                        ([180.0, 190.0], [-180.0, -170.0])):
         assert T._bounds_4326(east, lat, crs) == pytest.approx(T._bounds_4326(west, lat, crs))
     assert T._bounds_4326([179.0, 180.0], lat, crs)[2] == 180.0
+    # a rounding step past the meridian is the meridian, not the 0 to 360 branch
+    step = np.nextafter(180.0, 181.0)
+    assert T._bounds_4326([179.9, step], lat, crs)[2] == 180.0
+    assert T._bounds_4326([-step, -179.9], lat, crs)[0] == -180.0
     for lon in ([170.0, 190.0], [170.0, -170.0]):
         with pytest.raises(ValueError, match="180 degree"):
             T._bounds_4326(lon, lat, crs)

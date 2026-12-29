@@ -594,6 +594,8 @@ def _bounds_4326(x, y, crs2d: CRS) -> tuple[float, float, float, float]:
     if not good.any():
         raise ValueError(f"no position has a longitude and latitude in {crs2d.name!r}")
     lon, lat = lon[good], lat[good]
+    # a projected point on the 180 degree meridian comes back a rounding step past it
+    lon = np.where(np.abs(np.abs(lon) - 180.0) < 1e-9, np.sign(lon) * 180.0, lon)
     if (np.abs(lon) > 180.0).any():
         # the 0 to 360 branch (or another turn): every longitude is wrapped, so that 180
         # itself lands beside 190 and not half a turn away from it

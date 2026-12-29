@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import json
 import logging
 import os
 import re
@@ -124,23 +123,16 @@ def _stats(v) -> dict | None:
             "max_abs": float(np.abs(v).max())}
 
 
-def _crs_sha256(crs: CRS) -> str:
-    """The SHA-256 of a CRS's whole definition, which its name does not identify.
+def _same_crs(texts) -> bool:
+    """Whether the WKT strings of several records describe one CRS.
 
     Two CRSs can share a name and differ (a projected CRS with another false
-    easting). The digest is of the PROJJSON form without identifiers, usage
-    and remarks. That form is the same for one CRS built from a code, from its
-    WKT or from its JSON; ``to_wkt()`` is not, for a compound CRS.
+    easting), and one CRS read back from a file has other WKT text than the
+    same CRS built from its code. The strings are therefore compared as CRSs.
     """
-    drop = {"$schema", "id", "ids", "usages", "scope", "area", "bbox", "remarks"}
-
-    def bare(v):
-        if isinstance(v, dict):
-            return {k: bare(x) for k, x in v.items() if k not in drop}
-        return [bare(x) for x in v] if isinstance(v, list) else v
-
-    text = json.dumps(bare(crs.to_json_dict()), sort_keys=True)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    texts = sorted(set(texts))
+    first = CRS.from_wkt(texts[0])
+    return all(first.equals(CRS.from_wkt(t)) for t in texts[1:])
 
 
 def _network_off(network) -> bool:
@@ -1016,7 +1008,7 @@ def to_frame_at_epoch(x, y, z, *, src_crs, dst_crs, coord_epoch, target_epoch,
     record = {
         "operation": "to_frame_at_epoch",
         "source_crs": src.name, "target_crs": dst.name,
-        "source_crs_sha256": _crs_sha256(src), "target_crs_sha256": _crs_sha256(dst),
+        "source_crs_wkt": src.to_wkt(), "target_crs_wkt": dst.to_wkt(),
         "moved_in": moved_in, "motion_frame": frame.name,
         "target_epoch": target_epoch, "coord_epoch_in": _stats(ce[ok]),
         "n_points": int(n), "n_out": int(movable.sum()), "n_moved": int(mv.sum()),
@@ -1695,7 +1687,7 @@ def to_reference(x, y, z, *, src_crs, dst_crs, coord_epoch, target_epoch, motion
     record = {
         "operation": "points to a reference CRS and epoch",
         "motion": motion, "source_crs": src.name, "target_crs": dst.name,
-        "source_crs_sha256": _crs_sha256(src), "target_crs_sha256": _crs_sha256(dst),
+        "source_crs_wkt": src.to_wkt(), "target_crs_wkt": dst.to_wkt(),
         "target_epoch": target_epoch, "epoch_basis": epoch_basis,
         "require_operation": require_operation,
         "plate_model_by_default": plate_default,
@@ -1746,9 +1738,9 @@ def merge_records(records) -> dict:
     Every call must have used the same ``motion``, CRS pair, ``target_epoch``,
     ``epoch_basis`` and ``require_operation``; anything else raises
     ``ValueError``, because the chunks would not describe one conversion. The
-    CRSs are compared by name and by ``source_crs_sha256`` and
-    ``target_crs_sha256``, a digest of the whole definition: two CRSs can
-    share a name. A record without the digests is compared by name.
+    CRSs are compared by name and by ``source_crs_wkt`` and
+    ``target_crs_wkt``, the whole definitions, as CRSs: two CRSs can share a
+    name. A record without them is compared by name.
 
     Counts add (``n_points``, ``n_out``, ``tiers``). Groups that share a route,
     operation, velocity source, correction statement and kind of earthquake
@@ -1801,14 +1793,14 @@ def merge_records(records) -> dict:
         if any(r[key] != first[key] for r in records[1:]):
             raise ValueError(f"records differ in {key!r}: "
                              f"{sorted({repr(r[key]) for r in records})}")
-    digests = {}
-    for key in ("source_crs_sha256", "target_crs_sha256"):
-        found = sorted({r[key] for r in records if r.get(key) is not None})
-        if len(found) > 1:
-            side = key.removesuffix("_sha256")
+    wkts = {}
+    for key in ("source_crs_wkt", "target_crs_wkt"):
+        found = [r[key] for r in records if r.get(key) is not None]
+        if found and not _same_crs(found):
+            side = key.removesuffix("_wkt")
             raise ValueError(f"records differ in {side!r}: the CRSs share the name "
-                             f"{first[side]!r} and have different definitions ({key} {found})")
-        digests[key] = found[0] if found else None
+                             f"{first[side]!r} and have different definitions ({key})")
+        wkts[key] = found[0] if found else None
     tiers: dict[str, int] = {}
     merged: dict[str, list] = {}
     for r in records:
@@ -1854,7 +1846,7 @@ def merge_records(records) -> dict:
         up = {"min": min(u["min"] for u in ups), "median": None,
               "max": max(u["max"] for u in ups), "max_abs": max(u["max_abs"] for u in ups)}
     return {
-        **{key: first[key] for key in same}, **digests,
+        **{key: first[key] for key in same}, **wkts,
         "n_records": sum(int(r.get("n_records", 1)) for r in records),
         "n_points": sum(int(r["n_points"]) for r in records),
         "n_out": sum(int(r["n_out"]) for r in records),

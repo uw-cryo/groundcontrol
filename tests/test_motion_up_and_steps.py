@@ -104,6 +104,35 @@ def test_a_dated_row_with_no_velocity_is_not_returned_as_done():
     assert rec["up_interval"]["n_rows_to_survey_epoch"] == 5
 
 
+class _UpPlate(Plate):
+    """A plate model of the caller's own, with an up rate of 5 mm/yr."""
+
+    def velocity_enu(self, lon, lat, h=0.0):
+        e, n, u = super().velocity_enu(lon, lat, h)
+        return e, n, u + 0.005
+
+
+def test_a_survey_date_does_not_change_plate_model_rows():
+    near, far = _points(2), FAR
+    lon, lat, h = (np.concatenate([p, q]) for p, q in zip(near, far))
+    kw = dict(coord_epoch=2022.0, stations=_stations(), plate_model=_UpPlate(),
+              allow_mixed_tiers=True, **KW)
+    plain, _ = M.to_frame_at_epoch(lon, lat, h, **kw)
+    got, rec = M.to_frame_at_epoch(lon, lat, h, survey_epoch=2020.0, **kw)
+    assert np.allclose(got[2][:2] - plain[2][:2], V[2] * 10.0, rtol=0, atol=1e-6)
+    assert_same_positions([v[2:] for v in got], [v[2:] for v in plain])
+    e, n, u = _UpPlate().velocity_enu(far[0], far[1])
+    want = _pj(ITRF2014, NAD83, *_moved(*far, *(v * (TE - 2022.0) for v in (e, n, u))), TE)
+    assert _err_m([v[2:] for v in got], want) < 1e-4
+    assert rec["tiers"] == {"observed": 2, "plate_model": 3, "no_move_needed": 0}
+    up = rec["up_interval"]
+    assert (up["n_rows_to_survey_epoch"], up["n_rows_to_target_epoch"]) == (2, 0)
+    assert rec["displacement_m"]["u"]["min"] == pytest.approx(0.005 * (TE - 2022.0))
+    # a row at the target epoch: the model has no interval to move it over
+    _, rec = M.to_frame_at_epoch(*far, survey_epoch=2020.0, **{**kw, "coord_epoch": TE})
+    assert rec["tiers"]["plate_model"] == 3 and rec["displacement_m"]["u"]["max_abs"] == 0.0
+
+
 def test_the_target_epoch_sensitivity_leaves_out_an_up_rate_tied_to_a_survey_date():
     lon, lat, h = _points(5)
     kw = dict(coord_epoch=2022.0, stations=_stations(), **KW)
@@ -173,6 +202,79 @@ def _steps(tmp_path, monkeypatch, text):
     lon, lat, h = _points()
     return M.to_frame_at_epoch(lon, lat, h, coord_epoch=2022.0, stations=st, network=False,
                                **KW)[1]
+
+
+def _named_stations():
+    st = _stations()
+    st["sta"] = ["S000", "S001", "S002", "S003", "S004", "S005"]
+    return st
+
+
+NEW = "S002  19JUL06  2    562.341    142.000 7.1 ridge\n"
+
+
+def test_an_old_cached_catalog_is_refreshed_only_with_the_network_on(tmp_path, monkeypatch):
+    import os
+
+    import requests
+
+    monkeypatch.setenv("GROUNDCONTROL_CACHE_DIR", str(tmp_path))
+    path = tmp_path / "ngl_steps.txt"
+    path.write_text("ZZZZ  17SEP08  2   1995.262   1563.000 8.2 far1\n")
+    old = os.path.getmtime(path) - 400 * 86400.0
+    os.utime(path, (old, old))
+    asked = []
+
+    class Answer:
+        text = NEW
+
+        def raise_for_status(self):
+            pass
+
+    def get(url, **kw):
+        asked.append(url)
+        return Answer()
+
+    monkeypatch.setattr(requests, "get", get)
+    kw = dict(coord_epoch=2022.0, stations=_named_stations(), **KW)
+    rec = M.to_frame_at_epoch(*_points(), network=False, **kw)[1]
+    cat = rec["steps"]["catalog"]
+    assert asked == [] and rec["steps"]["n_events"] == 0
+    assert cat["source"] == "cache (network off)" and cat["age_days"] == pytest.approx(400, abs=1)
+    rec = M.to_frame_at_epoch(*_points(), network=True, **kw)[1]
+    cat = rec["steps"]["catalog"]
+    assert len(asked) == 1 and [e["event_id"] for e in rec["steps"]["events"]] == ["ridge"]
+    assert cat["source"] == "NGL steps" and cat["age_days"] < 1.0 and cat["path"] == str(path)
+    M.to_frame_at_epoch(*_points(), network=True, **kw)            # fresh now: read as it is
+    assert len(asked) == 1
+
+
+def test_a_failed_refresh_is_not_checked_and_names_the_cached_copy(tmp_path, monkeypatch):
+    from groundcontrol.sources import ngl
+
+    def fails(*a, **k):
+        raise ConnectionError("no route to host")
+
+    monkeypatch.setenv("GROUNDCONTROL_CACHE_DIR", str(tmp_path))
+    (tmp_path / "ngl_steps.txt").write_text(NEW)
+    monkeypatch.setattr(ngl, "_steps_text", fails)
+    rec = M.to_frame_at_epoch(*_points(), coord_epoch=2022.0, stations=_named_stations(),
+                              network=True, **KW)[1]
+    assert S.STATE["steps_unknown"] in rec["state"] and rec["steps"]["n_events"] is None
+    assert rec["steps"]["catalog"].startswith("not available (ConnectionError)")
+    assert "network=False" in rec["steps"]["catalog"]
+
+
+@pytest.mark.parametrize("text", ["", " \n\n", "<html>\n<p>502 Bad Gateway</p>\n</html>\n",
+                                  "ZZZZ  17SEP08  2   1995.262   1563.000 8.2 far1\nS000  17SEP\n"])
+def test_a_file_that_is_not_a_catalog_is_not_checked(tmp_path, monkeypatch, text):
+    rec = _steps(tmp_path, monkeypatch, text)
+    assert S.STATE["steps_unknown"] in rec["state"]
+    assert rec["steps"]["n_events"] is None
+    assert rec["steps"]["catalog"].startswith("not available (ValueError")
+    # a catalog that lists none of the stations is a checked one
+    rec = _steps(tmp_path, monkeypatch, "ZZZZ  17SEP08  1  Antenna_Type_Changed\n")
+    assert rec["steps"]["n_events"] == 0 and S.STATE["steps_unknown"] not in rec["state"]
 
 
 def test_distant_earthquakes_are_listed_and_do_not_reach_the_state_line(tmp_path, monkeypatch):

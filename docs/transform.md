@@ -49,7 +49,14 @@ first. It then applies the rules below. Operations whose stated accuracy is with
 `accuracy_tolerance_m` (default 0.05 m) of the best are evaluated at the center of the area.
 The selection is refused as ambiguous when their results differ by more than
 `ambiguity_threshold_m` (default 0.01 m). The arguments `geoid=` and `require_operation=`
-narrow the candidates by grid name or by operation name.
+narrow the candidates by grid name or by operation name. An available operation without the
+required name does not stop the fetch of a grid that the required operation needs.
+
+The area is that of the rows that are converted. A row with a coordinate or height that is not
+finite takes no part. Longitudes may be on the -180 to 180 branch or on the 0 to 360 branch:
+they are wrapped to -180 to 180 for the area only, and PROJ gets the coordinates as given.
+Positions on both sides of the 180 degree meridian raise `ValueError` on either branch.
+Convert them in parts.
 
 ## Checked routes
 

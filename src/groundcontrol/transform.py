@@ -576,7 +576,8 @@ def _bounds_4326(x, y, crs2d: CRS) -> tuple[float, float, float, float]:
 
     Longitude and latitude are those of the CRS's own geodetic datum. The
     difference from WGS 84 is meters, which does not matter for selecting an
-    operation by area.
+    operation by area. A longitude outside -180 to 180 (the 0 to 360 branch)
+    is wrapped into it for the area only.
     """
     x = np.asarray(x, dtype="float64").ravel()
     y = np.asarray(y, dtype="float64").ravel()
@@ -593,6 +594,10 @@ def _bounds_4326(x, y, crs2d: CRS) -> tuple[float, float, float, float]:
     if not good.any():
         raise ValueError(f"no position has a longitude and latitude in {crs2d.name!r}")
     lon, lat = lon[good], lat[good]
+    if (np.abs(lon) > 180.0).any():
+        # the 0 to 360 branch (or another turn): every longitude is wrapped, so that 180
+        # itself lands beside 190 and not half a turn away from it
+        lon = (lon + 180.0) % 360.0 - 180.0
     w, e, s, n = float(lon.min()), float(lon.max()), float(lat.min()), float(lat.max())
     if e - w > 180.0:
         raise ValueError(
@@ -600,6 +605,11 @@ def _bounds_4326(x, y, crs2d: CRS) -> tuple[float, float, float, float]:
             "meridian, or wider than a hemisphere, is not supported: convert it in parts.")
     pad = 1e-5
     return (max(w - pad, -180.0), max(s - pad, -90.0), min(e + pad, 180.0), min(n + pad, 90.0))
+
+
+def _bounds_of_rows(x, y, ok, crs2d: CRS) -> tuple[float, float, float, float]:
+    """:func:`_bounds_4326` of the rows a function converts (``ok``), or of all when none is."""
+    return _bounds_4326(x[ok], y[ok], crs2d) if ok.any() else _bounds_4326(x, y, crs2d)
 
 
 # ---------------------------------------------------------------------------
@@ -1058,21 +1068,26 @@ def select_route(src, dst, bounds_4326, *, geoid=None, require_operation=None,
             "candidates": [_public(c) for c in cands], "unavailable": unavail, "fetched": [],
             "superseded_operations_allowed": superseded}
 
-    # which unavailable operations does this selection need?
+    def named(entries):
+        return [e for e in entries if not names or _has_operations(e["name"], names)]
+
+    # which unavailable operations does this selection need? Only operations that hold the
+    # required names count: an available one without them cannot be selected
     def wanted_ops():
-        pool = [u for u in unavail if not names or _has_operations(u["name"], names)]
+        pool, usable = named(unavail), named(cands)
         if geoid is not None:
-            if any(_uses_grid(c, geoid) for c in cands):
+            if any(_uses_grid(c, geoid) for c in usable):
                 return []
             return [u for u in pool if _uses_grid(u, geoid)]
         known = [u for u in pool if u["accuracy_m"] is not None]
-        if not cands:
+        if not usable:
             if not known:
                 return pool
             best = min(u["accuracy_m"] for u in known)
             return [u for u in known if u["accuracy_m"] <= best]
-        have = [c["accuracy_m"] for c in cands if c["accuracy_m"] is not None]
-        if tg.best_available or not have:
+        have = [c["accuracy_m"] for c in usable if c["accuracy_m"] is not None]
+        # PROJ's best operation settles it only when it is one of the usable ones
+        if (tg.best_available and usable[0] is cands[0]) or not have:
             return []
         return [u for u in known if u["accuracy_m"] < min(have)]
 
@@ -1101,7 +1116,7 @@ def select_route(src, dst, bounds_4326, *, geoid=None, require_operation=None,
             f"PROJ has no operation {src.name!r} -> {dst.name!r} over {bounds} without a "
             "ballpark step. Declare the CRSs fully (datum realization, vertical datum).", diag)
 
-    kept = [c for c in cands if not names or _has_operations(c["name"], names)]
+    kept = named(cands)
     if geoid is not None:
         kept = [c for c in kept if _uses_grid(c, geoid)]
     if not kept:
@@ -1379,8 +1394,11 @@ def _require_finite(out, ok, what: str, diag: dict, transformer=None, args=None)
                   + reason, diag)
 
 
-def _caller_grid_offset(x, y, hcrs: CRS, geoid, geoid_crs, to_ellipsoid: bool, bounds):
-    """Geoid separation from a grid file the caller names, at each position."""
+def _caller_grid_offset(x, y, ok, hcrs: CRS, geoid, geoid_crs, to_ellipsoid: bool, bounds):
+    """Geoid separation from a grid file the caller names, at each position.
+
+    Every row of ``ok`` must be inside the grid. The others are not checked.
+    """
     path = os.path.abspath(os.fspath(geoid))
     if not os.path.isfile(path):
         raise FileNotFoundError(f"geoid grid file not found: {path}")
@@ -1412,7 +1430,6 @@ def _caller_grid_offset(x, y, hcrs: CRS, geoid, geoid_crs, to_ellipsoid: bool, b
     t = Transformer.from_pipeline(pipe)
     n = np.asarray(t.transform(lon, lat, np.zeros_like(np.asarray(lon, dtype="float64")))[2],
                    dtype="float64")
-    ok = np.isfinite(np.asarray(x, dtype="float64")) & np.isfinite(np.asarray(y, dtype="float64"))
     bad = ok & ~np.isfinite(n)
     selection["chosen"] = {
         "name": f"caller grid {os.path.basename(path)} on {gcrs.name}",
@@ -1476,7 +1493,7 @@ def height_offset(x, y, z=None, *, crs, src_vertical, dst_vertical, geoid=None, 
     ok = np.isfinite(xa) & np.isfinite(ya)
     if z is not None:
         ok &= np.isfinite(za)
-    bounds = _bounds_4326(xa, ya, hcrs)
+    bounds = _bounds_of_rows(xa, ya, ok, hcrs)
     kw = dict(require_operation=require_operation, on_ambiguous=on_ambiguous,
               max_accuracy_m=max_accuracy_m, accuracy_tolerance_m=accuracy_tolerance_m,
               ambiguity_threshold_m=ambiguity_threshold_m,
@@ -1495,7 +1512,7 @@ def height_offset(x, y, z=None, *, crs, src_vertical, dst_vertical, geoid=None, 
             raise ValueError(
                 "a geoid grid given by path converts between a gravity-related height and "
                 "'ellipsoid': exactly one of src_vertical and dst_vertical must be 'ellipsoid'")
-        off, t, sel = _caller_grid_offset(xa, ya, hcrs, geoid, geoid_crs,
+        off, t, sel = _caller_grid_offset(xa, ya, ok, hcrs, geoid, geoid_crs,
                                           _is_ellipsoid(dst_vertical), bounds)
         off = np.where(ok, off, np.nan)
         return off, transform_record(t, sel, source_crs=src3, target_crs=dst3, offsets=off)
@@ -1587,11 +1604,11 @@ def transform_xyz(x, y, z, *, src_crs, dst_crs, coord_epoch=None, geoid=None,
     if not (xa.shape == ya.shape == za.shape):
         raise ValueError(f"x, y and z differ in shape: {xa.shape}, {ya.shape}, {za.shape}")
     ok = np.isfinite(xa) & np.isfinite(ya) & np.isfinite(za)
-    bounds = _bounds_4326(xa, ya, _horizontal(src))
+    bounds = _bounds_of_rows(xa, ya, ok, _horizontal(src))
     tt = None if coord_epoch is None else epoch_array(coord_epoch, xa.shape, "coord_epoch")
     p0 = _probe_point(src, bounds)
     probe = (p0[0], p0[1], float(np.nanmedian(za[ok])) if ok.any() else 0.0,
-             None if tt is None else float(np.median(tt)))
+             None if tt is None else float(np.median(tt[ok] if ok.any() else tt)))
     t, sel = select_route(src, dst, bounds, geoid=geoid, require_operation=require_operation,
                           on_ambiguous=on_ambiguous, max_accuracy_m=max_accuracy_m,
                           accuracy_tolerance_m=accuracy_tolerance_m,
@@ -1676,7 +1693,7 @@ def frame_shift(lon, lat, h, *, src_crs, dst_crs, src_coord_epoch=None, require_
     tt = None if src_coord_epoch is None else epoch_array(src_coord_epoch, lo.shape,
                                                            "src_coord_epoch")
     ok = np.isfinite(lo) & np.isfinite(la) & np.isfinite(ha)
-    bounds = _bounds_4326(lo, la, s3.to_2d())
+    bounds = _bounds_of_rows(lo, la, ok, s3.to_2d())
     if _same_datum(s3, d3):
         zero = np.where(ok, 0.0, np.nan)
         sel = {"aoi_bounds_4326": list(bounds), "route_source": "none"}
@@ -1687,7 +1704,7 @@ def frame_shift(lon, lat, h, *, src_crs, dst_crs, src_coord_epoch=None, require_
         return (zero, zero.copy(), zero.copy()), rec
     probe = (0.5 * (bounds[0] + bounds[2]), 0.5 * (bounds[1] + bounds[3]),
              float(np.nanmedian(ha[ok])) if ok.any() else 0.0,
-             None if tt is None else float(np.median(tt)))
+             None if tt is None else float(np.median(tt[ok] if ok.any() else tt)))
     t, sel = select_route(s3, d3, bounds, require_operation=require_operation,
                           on_ambiguous=on_ambiguous, max_accuracy_m=max_accuracy_m,
                           accuracy_tolerance_m=accuracy_tolerance_m,

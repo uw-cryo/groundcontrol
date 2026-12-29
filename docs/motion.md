@@ -95,10 +95,16 @@ heights only by the frame conversion. Three cases have their own handling:
 - **A surface labeled at an epoch but surveyed later.** A lidar surface labeled epoch 2010.0
   holds heights from the day it was flown. `survey_epoch` states that date, and the up rate is
   then applied only from the row's epoch to the survey date. Without it, a state line marks
-  calls that removed more than 2 cm of up motion back to the reference epoch.
+  calls that removed more than 2 cm of up motion back to the reference epoch. A survey date
+  limits the station up rate only. A row that takes a plate model is moved to `target_epoch`
+  in all three components.
 - **Earthquakes.** Station velocities are steady rates. When a station in range records an
   earthquake step of 10 mm or more inside the interval, a state line says the step is not
-  modeled.
+  modeled. The step catalog is read through the package cache, which downloads it again when
+  the cached copy is older than its age limit. With the network off the cached copy is read
+  whatever its age. `record["steps"]["catalog"]` holds the source, the path, the checksum, the
+  file time and the age in days. A failed download, a missing file, or a file with no step
+  line in it gives the line `EARTHQUAKE STEPS NOT CHECKED`.
 
 ## A correction that already holds motion
 
@@ -179,6 +185,19 @@ differ. The lines are constants in `motion_state.STATE`; a caller prints them as
 | `STATION UP RATE NOT APPLIED`, `UP MOVE RESTS ON THE REFERENCE EPOCH`, `UP MOTION ...` | How heights were handled. |
 | `EARTHQUAKE STEPS NOT MODELED`, `EARTHQUAKE STEPS NOT CHECKED` | Steps inside the interval, or no step catalog could be read. |
 | `POINTING NOT CORRECTED` | No geolocation correction was applied. |
+
+The two `UP MOTION` lines about a correction count only the rows whose heights the station up
+rate moved. A row that was already at the target epoch is not in them.
+
+## CRS identity in the record
+
+`source_crs` and `target_crs` hold the names of the two CRSs. Two CRSs can share a name and
+have different definitions, such as a projected CRS with another false easting. The records of
+`to_reference` and `to_frame_at_epoch` therefore also hold `source_crs_sha256` and
+`target_crs_sha256`. Each is the SHA-256 of the whole CRS definition without its identifiers,
+usage and remarks, and is the same for one CRS built from a code, from its WKT or from its
+JSON. `merge_records` refuses records whose digests differ, and the merged record carries the
+digests. A record without them is compared by name.
 
 ## Refusals
 

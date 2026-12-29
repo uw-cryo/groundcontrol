@@ -225,7 +225,8 @@ def residual_motion_terms(record: dict | None, *, intraplate_velocity_enu=None,
     per condition that holds. The earthquake line is followed by
     ``" (largest: <event>)"`` when the record names one, so match it with
     ``startswith``. A line that holds for only some of the group's
-    rows (stations that disagree) ends with ``"for 12 of 200 points"``;
+    rows (stations that disagree, heights that the station up rate moved)
+    ends with ``"for 12 of 200 points"``, and is left out when it holds for none;
     ``state_rows`` maps each bare line to that row count, or None when it
     holds for the whole group. ``record=None`` means no record exists: every
     coefficient is NaN and the state is the undeclared line.
@@ -255,40 +256,52 @@ def residual_motion_terms(record: dict | None, *, intraplate_velocity_enu=None,
     elif corrected and motion == "unknown":
         i, mbar = nan, nan
 
+    flags = record.get("velocity_flags") or {}
+    n_rows = flags.get("n_rows", 0)
+    moved = flags.get("moved", n_rows) if flags else None      # None: no counts, whole group
     state = []
+    rows: dict = {}
+
+    def add(line, k=None, shown=None):
+        """One line, for ``k`` of the group's rows (None: all). No line for zero rows."""
+        shown = shown or line       # the bare line is the key; the printed one may say more
+        if k is None or (n_rows and k >= n_rows):
+            rows[line] = None
+            state.append(shown)
+        elif k > 0:
+            rows[line] = k
+            state.append(f"{shown} for {k:,} of {n_rows:,} points")
+
     if r:
-        state.append(STATE["plate_static" if route == "static" else "plate_none"])
+        add(STATE["plate_static" if route == "static" else "plate_none"])
     if corrected and motion == "unknown":
-        state.append(STATE["unknown"])
+        add(STATE["unknown"])
     elif mbar == -1:
-        state.append(STATE["counted_twice" if i == 0 else "partly_removed"])
+        add(STATE["counted_twice" if i == 0 else "partly_removed"])
         if record.get("off_reference_plate"):
-            state.append(STATE["other_plate"])
+            add(STATE["other_plate"])
     elif not r:
-        state.append(STATE["ok" if i == 0 else "not_removed"])
+        add(STATE["ok" if i == 0 else "not_removed"])
     if (corrected and route == "observed" and record.get("up_rate") == "applied"
             and record.get("correction_motion_up", motion) == "crossing_average"
             and not record.get("correction_motion_up_removed")
             and (motion == "none" or removed)):
-        # east and north are right once; up is not known to be
-        state.append(STATE["up_in_correction"])
+        # east and north are right once; up is not known to be, on the rows whose heights the
+        # station up rate moved
+        add(STATE["up_in_correction"], moved)
     if (corrected and route == "observed" and record.get("up_rate") == "applied"
             and record.get("correction_motion_up", motion) == "unknown" and motion != "unknown"):
-        state.append(STATE["up_unknown"])
+        add(STATE["up_unknown"], moved)
     if record.get("lidar_epoch_basis") == "assumed":
         te = record.get("target_epoch")
         if not isinstance(te, (int, float)):
             te = record.get("reference_epoch")
         epoch = f"{te:g}" if isinstance(te, (int, float)) else "an unstated epoch"
-        state.append(STATE["epoch_assumed"].format(epoch=epoch))
+        add(STATE["epoch_assumed"].format(epoch=epoch))
     if record.get("lidar_epoch_basis") == "unknown":
-        state.append(STATE["epoch_unknown"])
+        add(STATE["epoch_unknown"])
     if p:
-        state.append(STATE["pointing"])
-    rows = {line: None for line in state}
-    flags = record.get("velocity_flags") or {}
-    n_rows = flags.get("n_rows", 0)
-    moved = flags.get("moved", n_rows) if flags else None      # None: no counts, whole group
+        add(STATE["pointing"])
     steps = record.get("step_events")
     part = []       # lines that may hold for only some of the group's rows
     if route == "observed" and record.get("up_rate") == "not_applied":
@@ -302,16 +315,10 @@ def residual_motion_terms(record: dict | None, *, intraplate_velocity_enu=None,
              ("up_epoch", flags.get("up_epoch", 0)),
              ("wide", flags.get("wide", 0))]
     for key, k in part:
-        line = STATE[key]       # state_rows keeps the bare line; the printed one may say more
-        shown = line
+        line, shown = STATE[key], None
         if key == "steps" and record.get("step_largest"):
             shown = f"{line} (largest: {record['step_largest']['text']})"
-        if k is None or (n_rows and k >= n_rows):
-            rows[line] = None
-            state.append(shown)
-        elif k > 0:
-            rows[line] = k
-            state.append(f"{shown} for {k:,} of {n_rows:,} points")
+        add(line, k, shown)
 
     predicted = None
     dt = _elapsed_yr(record, elapsed_yr)

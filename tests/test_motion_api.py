@@ -267,3 +267,42 @@ def test_static_datum_named_after_a_frame_is_static(code):
     x, y = pyproj.Transformer.from_crs(geog, crs, always_xy=True).transform(lon, lat)
     (a, b, c), rec = T.transform_xyz([x], [y], [10.0], src_crs=crs, dst_crs=geog)   # no epoch
     assert abs(a[0] - lon) < 1e-9 and abs(b[0] - lat) < 1e-9 and abs(c[0] - 10.0) < 1e-6
+
+
+def test_merge_refuses_two_crs_that_share_a_name():
+    from pyproj import CRS
+    lon, lat, h = _points(4)
+    utm = CRS("EPSG:6339").to_3d()
+    wkt = utm.to_wkt()
+    assert wkt.count('"False easting",500000') == 1
+    moved = CRS.from_wkt(wkt.replace('"False easting",500000', '"False easting",600000'))
+    assert moved.name == utm.name
+
+    def rec(src=ITRF2014, dst=utm):
+        return M.to_reference(lon, lat, h, src_crs=src, dst_crs=dst, coord_epoch=2022.0,
+                              target_epoch=2010.0, stations=_stations())[1]
+
+    a, b = rec(), rec(dst=moved)
+    assert a["target_crs"] == b["target_crs"]
+    with pytest.raises(ValueError, match="target_crs.*different definitions"):
+        M.merge_records([a, b])
+    merged = M.merge_records([a, rec(CRS.from_epsg(7912), CRS.from_wkt(wkt))])
+    assert merged["n_points"] == 8
+    for key in ("source_crs_sha256", "target_crs_sha256"):
+        assert merged[key] == a[key] == a["observed"][key] and len(a[key]) == 64
+    with pytest.raises(ValueError, match="different definitions"):
+        M.merge_records([merged, b])
+    # a record without the digests is compared by name, and the merged one keeps the known ones
+    bare = {k: v for k, v in b.items() if not k.endswith("_sha256")}
+    assert M.merge_records([bare, a])["target_crs_sha256"] == a["target_crs_sha256"]
+    assert M.merge_records([bare, bare])["target_crs_sha256"] is None
+
+
+@pytest.mark.parametrize("code", ["EPSG:6319", "EPSG:9989", "EPSG:6339", "EPSG:6318+5703",
+                                  "EPSG:32610+3855"])
+def test_the_digest_is_of_the_crs_and_not_of_how_it_was_built(code):
+    from pyproj import CRS
+    crs = CRS(code)
+    built = [CRS.from_wkt(crs.to_wkt()), CRS.from_wkt(crs.to_wkt(pretty=True)),
+             CRS.from_json(crs.to_json())]
+    assert {M._crs_sha256(c) for c in built} == {M._crs_sha256(crs)}

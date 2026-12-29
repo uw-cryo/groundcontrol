@@ -166,6 +166,90 @@ def test_positions_must_be_finite_somewhere_and_not_span_the_antimeridian():
                         dst_vertical="ellipsoid")
 
 
+def test_the_area_of_0_to_360_longitudes_is_that_of_the_same_places():
+    crs = pyproj.CRS("EPSG:7912").to_2d()
+    lat = [60.0, 61.0]
+    for east, west in (([200.0, 201.0], [-160.0, -159.0]), ([359.0, 361.0], [-1.0, 1.0]),
+                       ([180.0, 190.0], [-180.0, -170.0])):
+        assert T._bounds_4326(east, lat, crs) == pytest.approx(T._bounds_4326(west, lat, crs))
+    assert T._bounds_4326([179.0, 180.0], lat, crs)[2] == 180.0
+    for lon in ([170.0, 190.0], [170.0, -170.0]):
+        with pytest.raises(ValueError, match="180 degree"):
+            T._bounds_4326(lon, lat, crs)
+
+
+def test_a_conversion_takes_0_to_360_longitudes():
+    # Hawaii: the area of use of NAD83(PA11) does not reach the 180 degree meridian
+    kw = dict(src_crs="EPSG:6321", dst_crs="EPSG:7912", coord_epoch=2015.0)
+    args = np.array([19.6, 19.7]), np.array([100.0, 200.0])
+    want, _ = T.transform_xyz(np.array([-155.5, -155.4]), *args, **kw)
+    got, rec = T.transform_xyz(np.array([204.5, 204.6]), *args, **kw)
+    assert np.allclose((got[0] - want[0] + 180.0) % 360.0 - 180.0, 0.0, rtol=0, atol=1e-11)
+    assert np.allclose(got[2], want[2], rtol=0, atol=1e-8)
+    assert rec["aoi_bounds_4326"][0] == pytest.approx(-155.5, abs=1e-4)
+    kw = dict(src_crs="EPSG:6321", dst_crs="EPSG:7912", src_coord_epoch=2015.0)
+    want, _ = T.frame_shift(np.array([-155.5, -155.4]), *args, **kw)
+    got, _ = T.frame_shift(np.array([204.5, 204.6]), *args, **kw)
+    assert np.allclose(got, want, rtol=0, atol=1e-8)
+
+
+@needs_grids(G18)
+def test_navd88_in_california_takes_0_to_360_longitudes():
+    kw = dict(src_crs="EPSG:6318+5703", dst_crs="EPSG:6319")
+    (_, _, want), one = T.transform_xyz([-122.3], [37.7], [50.0], **kw)
+    (_, _, got), rec = T.transform_xyz([237.7], [37.7], [50.0], **kw)
+    assert got[0] == pytest.approx(want[0], abs=1e-6)
+    assert rec["operation"] == one["operation"]
+
+
+# rows that are not converted: a height or a position that is not finite, far from the others
+_IGNORED = (np.array([-122.3, 179.0, 179.0]), np.array([37.7, 60.0, np.nan]),
+            np.array([10.0, np.nan, 10.0]))
+
+
+def test_rows_that_are_not_converted_do_not_set_the_area_of_a_conversion():
+    lon, lat, h = _IGNORED
+    kw = dict(src_crs="EPSG:7912", dst_crs="EPSG:6319", coord_epoch=2015.0)
+    got, rec = T.transform_xyz(lon, lat, h, **kw)
+    want, one = T.transform_xyz(lon[:1], lat[:1], h[:1], **kw)
+    assert [v[0] for v in got] == pytest.approx([v[0] for v in want], abs=1e-9)
+    assert all(np.isnan(v[1:]).all() for v in got)
+    assert rec["aoi_bounds_4326"] == one["aoi_bounds_4326"]
+
+
+def test_rows_that_are_not_converted_do_not_set_the_area_of_a_frame_shift():
+    lon, lat, h = _IGNORED
+    kw = dict(src_crs="EPSG:7912", dst_crs="EPSG:6319", src_coord_epoch=2015.0)
+    got, rec = T.frame_shift(lon, lat, h, **kw)
+    want, one = T.frame_shift(lon[:1], lat[:1], h[:1], **kw)
+    assert [v[0] for v in got] == pytest.approx([v[0] for v in want], abs=1e-9)
+    assert all(np.isnan(v[1:]).all() for v in got)
+    assert rec["aoi_bounds_4326"] == one["aoi_bounds_4326"]
+
+
+def test_rows_that_are_not_converted_do_not_set_the_area_of_a_height_offset(monkeypatch):
+    lon, lat, h = _IGNORED
+    patch_route(monkeypatch, Route("geoid", 0.02, dz=-23.5))
+    kw = dict(crs="EPSG:6318", src_vertical="EPSG:5703", dst_vertical="ellipsoid")
+    off, rec = T.height_offset(lon, lat, h, **kw)
+    assert off[0] == pytest.approx(-23.5) and np.isnan(off[1:]).all()
+    assert rec["aoi_bounds_4326"][0] == pytest.approx(-122.3, abs=1e-4)
+    assert rec["aoi_bounds_4326"][2] == pytest.approx(-122.3, abs=1e-4)
+    # with no row to convert the finite positions still give the area, and every row is NaN
+    off, rec = T.height_offset(lon[:1], lat[:1], np.array([np.nan]), **kw)
+    assert np.isnan(off).all() and rec["aoi_bounds_4326"][0] == pytest.approx(-122.3, abs=1e-4)
+
+
+def test_a_row_with_no_height_may_lie_outside_a_caller_grid(grid):
+    lon, lat = np.array([LON0, LON0 + 40.0]), np.array([LAT0, LAT0])
+    kw = dict(crs="EPSG:6318", src_vertical="EPSG:5703", dst_vertical="ellipsoid", geoid=grid,
+              geoid_crs="EPSG:6318")
+    off, _ = T.height_offset(lon, lat, np.array([10.0, np.nan]), **kw)
+    assert np.isfinite(off[0]) and np.isnan(off[1])
+    with pytest.raises(T.OutsideGridError, match="1 of 2"):
+        T.height_offset(lon, lat, np.array([10.0, 10.0]), **kw)
+
+
 # ---------------------------------------------------------------------------
 # the selection rule, on stub routes
 # ---------------------------------------------------------------------------
@@ -424,6 +508,50 @@ def test_only_the_grids_the_selection_needs_are_fetched(monkeypatch, fetch_env):
     with pytest.raises(T.NoRouteError):     # the stub does not gain the route after the fetch
         T.select_route(SRC, DST, BOUNDS, geoid="worse.tif", max_accuracy_m=None)
     assert got == ["https://example.org/worse.tif"]
+
+
+@pytest.mark.parametrize("geoid", [None, "named.tif"])
+def test_a_required_operation_behind_a_missing_grid_is_fetched(monkeypatch, fetch_env, geoid):
+    _, got = fetch_env
+    # available without the required name: with no grid, or on the same grid as the named one
+    other = Route("X to Y (1)", 0.001, dz=-23.5,
+                  grids=[] if geoid is None else [GridStub("named.tif")])
+    grid = GridStub("named.tif", available=False)
+    named = Route("X to Z (2)", 0.02, dz=-23.7, grids=[GridStub("named.tif")])
+    states = (([other], [OpStub("X to Z (2)", 0.02, [grid])], True),
+              ([other, named], [], True))
+    kw = dict(require_operation="X to Z (2)", geoid=geoid)
+    groups(monkeypatch, *states)
+    t, sel = T.select_route(SRC, DST, BOUNDS, **kw)
+    assert t is named and got == ["https://example.org/named.tif"]
+    assert [f["name"] for f in sel["fetched"]] == ["named.tif"]
+    # without a fetch the refusal names the grid
+    groups(monkeypatch, *states)
+    with pytest.raises(T.MissingGridError, match="named.tif"):
+        T.select_route(SRC, DST, BOUNDS, fetch="never", **kw)
+    # a name that no operation holds is refused as before, and nothing is fetched
+    got.clear()
+    groups(monkeypatch, *states)
+    with pytest.raises(T.NoRouteError, match="meets the request"):
+        T.select_route(SRC, DST, BOUNDS, require_operation="X to W (3)", geoid=geoid)
+    assert got == []
+
+
+def test_a_better_named_operation_is_fetched_past_an_unnamed_best_one(monkeypatch, fetch_env):
+    _, got = fetch_env
+    best = Route("X to Y (1)", 0.001, dz=-23.5)
+    weak = Route("X to M (3) + M to Z (2)", 0.5, dz=-23.6)
+    better = OpStub("X to N (4) + M to Z (2)", 0.02, [GridStub("n.tif", available=False)])
+    fetched = Route(better.name, 0.02, dz=-23.7, grids=[GridStub("n.tif")])
+    after = ([best, fetched, weak], [], True)
+    groups(monkeypatch, ([best, weak], [better], True), after)
+    t, _ = T.select_route(SRC, DST, BOUNDS, require_operation="M to Z (2)")
+    assert t is fetched and got == ["https://example.org/n.tif"]
+    # the named operation that is available is PROJ's best: nothing is fetched
+    got.clear()
+    groups(monkeypatch, ([weak, best], [better], True), after)
+    assert T.select_route(SRC, DST, BOUNDS, require_operation="M to Z (2)")[0] is weak
+    assert got == []
 
 
 def test_download_refuses_a_url_that_is_not_http(tmp_path):

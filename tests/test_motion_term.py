@@ -297,3 +297,24 @@ def test_the_velocity_is_looked_up_at_the_position_without_the_term(monkeypatch)
     plain, _ = M.to_reference(*far, coord_epoch=ce2, stations=_stations(), **KW)
     assert_same_positions([v[ce.size:] for v in got], [v[ce.size:] for v in plain])
     assert rec["observed"]["correction_motion_removed"]["n_rows"] == ce.size
+
+
+@pytest.mark.parametrize("up, key", [("crossing_average", "up_in_correction"),
+                                     ("unknown", "up_unknown")])
+def test_up_lines_count_the_rows_whose_heights_were_moved(up, key):
+    lon, lat, h = _points(5)
+    kw = {**KW, "stations": _stations(), "correction": "t", "correction_motion": "none",
+          "correction_motion_up": up}
+    te = KW["target_epoch"]
+    _, rec = M.to_reference(lon, lat, h, coord_epoch=te, **kw)
+    assert not any(line.startswith("UP MOTION") for line in rec["state"])
+    ce = np.array([te, te, 2022.0, 2022.0, 2022.0])
+    _, rec = M.to_reference(lon, lat, h, coord_epoch=ce, **kw)
+    assert f"{S.STATE[key]} for 3 of 5 points" in rec["state"]
+    assert f"{S.STATE[key]} for 6 of 10 points" in M.merge_records([rec, rec])["state"]
+    _, rec = M.to_reference(lon, lat, h, coord_epoch=2022.0, **kw)
+    assert S.STATE[key] in rec["state"]
+    # a record that carries no row counts speaks for the whole group
+    plain = S.motion_record("observed", target_epoch=te, correction="t", correction_motion="none",
+                            correction_motion_up=up, up_rate="applied")
+    assert S.STATE[key] in S.residual_motion_terms(plain)["state"]

@@ -60,7 +60,9 @@ def test_registry_identity(crs_like, expected):
 
 @pytest.mark.parametrize("datum_name, expected", [
     ("World Geodetic System 1984 (G2139)", True), ("WGS 84 (G1674)", True),
-    ("International Terrestrial Reference Frame 2014", True), ("ITRF2020", True), ("IGb14", True),
+    # IGb99 is no frame: PROJ 9.9 gives the bare name IGb14 its registry id, so a real IGb
+    # name no longer reaches the name rule there. IGb14 itself is tested below by its id.
+    ("International Terrestrial Reference Frame 2014", True), ("ITRF2020", True), ("IGb99", True),
     ("World Geodetic System 1984", False), ("NAD83 (National Spatial Reference System 2011)", False),
     ("North American Datum 1983", False),
 ])
@@ -72,6 +74,10 @@ def test_name_fallback_for_id_less_datums(datum_name, expected):
         pytest.skip("PROJ attached a registry id; the registry path is tested above")
     assert is_dynamic_frame(crs) is expected
     assert DatasetFrame(crs, None, "undeclared", "x.tif").dynamic is expected
+
+
+def test_igb14_is_dynamic_by_its_registry_id():
+    assert is_dynamic_frame(_need(9380)) is True               # IGb14, datum EPSG:1272
 
 
 def _lost_dynamic(epsg):

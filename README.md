@@ -22,7 +22,7 @@ Install from a git tag and pin it. The schema is not frozen yet, so column names
 still change between minor versions.
 
 ```bash
-pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.6.0
+pip install git+https://github.com/uw-cryo/groundcontrol.git@v0.7.0
 ```
 
 > ⚠️ `pip install groundcontrol` installs an **unrelated, abandoned** PyPI package, not
@@ -122,7 +122,7 @@ Details per source are in the [capabilities page](https://github.com/uw-cryo/gro
 
 ## Status
 
-**v0.6.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
+**v0.7.0, pre-alpha.** The fetch, transform, sample, statistics and figures pipeline
 works end to end from the CLI and from Python. It is covered by 1744 offline tests on
 Python 3.10 and 3.12, and the geodesy core is adversarially audited with math checked
 against external oracles. The API may still move between minor versions; pin the tag.
@@ -181,7 +181,7 @@ Archived on Zenodo. The concept DOI below always resolves to the latest release,
 release also gets its own version DOI. Machine-readable metadata lives in
 [`CITATION.cff`](https://github.com/uw-cryo/groundcontrol/blob/main/CITATION.cff) (GitHub's *Cite this repository* button reads it).
 
-> Shean, D. (2026). *groundcontrol* (v0.6.0). Zenodo. https://doi.org/10.5281/zenodo.21846300
+> Shean, D. (2026). *groundcontrol* (v0.7.0). Zenodo. https://doi.org/10.5281/zenodo.21846300
 
 ## Origin
 

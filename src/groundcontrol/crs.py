@@ -524,7 +524,7 @@ def transform_points(gdf, target_crs, tt, height_col: str = "height",
     x, y, h2, _ = t.transform(gdf.geometry.x.to_numpy(), gdf.geometry.y.to_numpy(),
                               h, tt_arr, errcheck=True)
     out = gdf.copy()
-    out["geometry"] = gpd.points_from_xy(x, y)
+    out[out.geometry.name] = gpd.points_from_xy(x, y)
     out = out.set_crs(target_crs, allow_override=True)
     out[height_col] = h2
     if "transform_id" in out.columns:
@@ -1630,7 +1630,7 @@ def land_horizontal(gdf, target: str = "EPSG:6318", datum_col: str = "horizontal
         else:
             x, y = t.transform(xs, ys, errcheck=True)
             tid = f"land:{datum}->{target}|acc={t.accuracy}m"
-        out.loc[idx, "geometry"] = gpd.points_from_xy(x, y)
+        out.loc[idx, out.geometry.name] = gpd.points_from_xy(x, y)
         out.loc[idx, "transform_id"] = tid
         logger.info("landed %d rows %s -> %s (%s, accuracy %s m)",
                     len(idx), datum, target, t.description, t.accuracy)
@@ -2681,7 +2681,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
     bound[finite_dt_noop] = np.abs(dt[finite_dt_noop]) * float(residual_rate_m_per_yr)
 
     # write coordinates / epoch back
-    out["geometry"] = gpd.points_from_xy(lon2, lat2)
+    out[out.geometry.name] = gpd.points_from_xy(lon2, lat2)
     out[height_col] = h2
     if coord_epoch_col in out.columns:
         out[coord_epoch_col] = ce_out

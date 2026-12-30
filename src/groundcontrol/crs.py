@@ -2342,8 +2342,8 @@ def _harvest_step_epochs(gdf, step_epochs):
             if isinstance(v, str) and "eq_steps" in v:  # cheap gate before parse
                 try:
                     d = json.loads(v)
-                except ValueError:
-                    d = {}
+                except ValueError as e:
+                    raise ValueError(f"raw of {ids[i]} is not JSON: corrupt step evidence") from e
                 if isinstance(d, dict):
                     steps = d.get("eq_steps")
                     through = d.get("eq_steps_through")

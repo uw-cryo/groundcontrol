@@ -509,8 +509,8 @@ def transform_points(gdf, target_crs, tt, height_col: str = "height",
                 raise ValueError(
                     f"vertical_crs is not a single uniform value ({list(vcodes)!r}); "
                     "pass source_crs explicitly — the vertical datum is never guessed")
-            auth = gdf.crs.to_authority()
-            source_crs = f"{auth[0]}:{auth[1]}+{str(vcodes[0]).split(':')[-1]}"
+            auth = None if "unknown" in _datum_name(gdf.crs).lower() else gdf.crs.to_authority()  # PROJ would guess one
+            source_crs = f"{auth[0]}:{auth[1]}+{str(vcodes[0]).split(':')[-1]}" if auth else pyproj.crs.CompoundCRS(f"{gdf.crs.name} + {vcodes[0]}", [gdf.crs, vcodes[0]])
         else:
             raise ValueError("cannot infer the source vertical datum; pass source_crs")
     if aoi_bounds_4326 is None:

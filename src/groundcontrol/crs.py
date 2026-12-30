@@ -2322,7 +2322,7 @@ def _harvest_step_epochs(gdf, step_epochs):
             vals.append(f)
         t = None
         if through is not None:
-            if isinstance(through, (bool, str)):
+            if isinstance(through, (bool, str, list, tuple, dict)):
                 raise ValueError(
                     f"eq_steps_through for {who} is {through!r} (non-numeric)")
             t = float(through)
@@ -2338,18 +2338,18 @@ def _harvest_step_epochs(gdf, step_epochs):
             return [None] * n, [None] * n
         steps_out, through_out = [], []
         for i, v in enumerate(gdf["raw"]):
-            steps = through = None
-            if isinstance(v, str) and "eq_steps" in v:  # cheap gate before parse
+            d = v if isinstance(v, dict) else {}
+            if not isinstance(v, dict) and "eq_steps" in str(v):  # cheap gate before parse
                 try:
                     d = json.loads(v)
-                except ValueError as e:
+                except (TypeError, ValueError) as e:
                     raise ValueError(f"raw of {ids[i]} is not JSON: corrupt step evidence") from e
-                if isinstance(d, dict):
-                    steps = d.get("eq_steps")
-                    through = d.get("eq_steps_through")
-            elif isinstance(v, dict):
-                steps = v.get("eq_steps")
-                through = v.get("eq_steps_through")
+            # an eq_steps key anywhere but the top level is corrupt, not absent
+            if not isinstance(d, dict) or ("eq_steps" not in d
+                                           and re.search(r"""eq_steps\\*["']""", str(d))):
+                raise ValueError(f"raw of {ids[i]} names eq_steps, but not as a key of one "
+                                 "JSON object: corrupt step evidence")
+            steps, through = d.get("eq_steps"), d.get("eq_steps_through")
             s, t = _clean(steps, through, ids[i])
             steps_out.append(s)
             through_out.append(t)

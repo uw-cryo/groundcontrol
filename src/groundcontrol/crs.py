@@ -2389,7 +2389,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
        :class:`EulerPoleModel`) for rows lacking per-point velocities;
     3. **none** — ``on_no_velocity='raise'`` (default): a row that WOULD move
        (finite, nonzero Δt) but lacks a velocity, a position or a height raises, naming the count
-       and the ``velocity·Δt`` bound it would carry. ``'warn'``: the row is left
+       (and, with no velocity, the ``velocity·Δt`` bound it would carry). ``'warn'``: the row is left
        at its own epoch and the bound is surfaced (WARNING log +
        ``gdf.attrs['epoch_propagation']`` report + the per-row
        ``epoch_residual_m`` column) — the pre-v0.3 behavior, which a delivery
@@ -2417,7 +2417,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
         warning, as before) — unless ``allow_static_frame=True``, which asserts
         the velocities express real intra-frame motion, so a row lacking one is
         un-modeled motion again. Step-blocked rows are tier 1 rows and are
-        governed by ``on_step_crossing``.
+        governed by ``on_step_crossing``, also where the position or height is missing.
     residual_rate_m_per_yr : reporting-only rate for the un-propagated
         ``velocity·Δt`` bound (see :data:`PLATE_MOTION_RATE_BOUND`).
     step_epochs : evidence for the earthquake-step guard. ``"raw"``
@@ -2566,8 +2566,8 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
             filled[need] = np.isfinite(pe) & np.isfinite(pn) & np.isfinite(pu)
             model_label[filled] = "plate"
 
-    movable = np.isfinite([ve, vn, vu, lon, lat, h]).all(axis=0)  # a NaN position or height cannot move
-    model_label[~movable] = "none"
+    movable = np.isfinite(ve) & np.isfinite(vn) & np.isfinite(vu)
+    model_label[~np.isfinite([lon, lat, h]).all(axis=0)] = "none"  # cannot move; refused or kept after the step guard
     if on_no_velocity not in ("raise", "warn"):
         raise ValueError(f"on_no_velocity must be 'raise' or 'warn', got {on_no_velocity!r}")
     # a plate-fixed frame has ~zero plate motion by construction: a row without a
@@ -2582,13 +2582,13 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
         raise ValueError(
             f"{int(no_vel_mover.sum())} of {n} row(s) have a nonzero Δt (up to "
             f"{np.abs(dt[no_vel_mover]).max():.2f} yr) and no usable velocity from any tier "
-            f"(per-point {vel_cols}, plate_model={getattr(plate_model, 'name', plate_model)!r}), or no finite position and height; "
+            f"(per-point {vel_cols}, plate_model={getattr(plate_model, 'name', plate_model)!r}); "
             f"leaving them at their own epoch would carry up to {bound:.3f} m of un-modeled "
             "motion into whatever is transformed next. Fill velocities "
             "(groundcontrol.velocity.fill_velocities), pass a plate_model, drop the rows, or "
             "pass on_no_velocity='warn' to keep them at their epoch with epoch_residual_m set.")
 
-    nan_epoch = np.isfinite([ve, vn, vu]).all(axis=0) & ~np.isfinite(ce)  # also where the height is missing
+    nan_epoch = movable & ~np.isfinite(ce)
     if nan_epoch.any():
         if on_nan_epoch == "raise":
             raise ValueError(
@@ -2655,11 +2655,11 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
                 # warning lie (audit r1 M-1)
                 model_label[step_crossed] = "step_blocked"
             else:  # 'propagate' (expert override)
-                warnings.warn(
-                    msg + "; propagated anyway (on_step_crossing='propagate') — "
-                    "the un-modeled step lands in dz.", stacklevel=2)
-
-    moved = movable
+                warnings.warn(msg + "; propagated anyway (on_step_crossing='propagate'), except a row with no position or height — the un-modeled step lands in dz.", stacklevel=2)
+    moved = movable & np.isfinite([lon, lat, h]).all(axis=0)  # a NaN position or height cannot move
+    stuck = movable & ~moved & (np.abs(dt) > 1e-6) & (allow_static_frame or not static_frame)
+    if stuck.any() and on_no_velocity == "raise":
+        raise ValueError(f"{int(stuck.sum())} of {n} row(s) would have to move and have no finite position and height; fill or drop them, or pass on_no_velocity='warn' to keep them at their own epoch.")
     lon2, lat2, h2 = lon.copy(), lat.copy(), h.copy()
     disp = np.zeros(n)
     if moved.any():
@@ -2733,7 +2733,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
         on_step_crossing=(None if step_epochs is None else on_step_crossing),
         n_step_skipped=int((step_crossed & ~moved).sum()),
         n_step_propagated=int((step_crossed & moved).sum()),
-        n_step_unchecked=int(step_unchecked.sum()),
+        n_step_unchecked=int((step_unchecked & moved).sum()),
         step_events={k: v for k, v in list(step_events.items())[:50]},
     )
     out.attrs["epoch_propagation"] = report

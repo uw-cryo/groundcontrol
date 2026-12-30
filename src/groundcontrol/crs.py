@@ -485,8 +485,8 @@ def transform_points(gdf, target_crs, tt, height_col: str = "height",
         or per-row ``coord_epoch`` for dynamic-frame sources.
     source_crs : source 3D/compound CRS. Default: ``gdf.crs`` if it is already
         compound/3D; else built from ``gdf.crs`` + a single uniform non-null
-        ``vertical_crs`` column value. Anything ambiguous raises (fail-loud —
-        never guess a vertical datum).
+        ``vertical_crs`` column value. Anything ambiguous raises, and so does a ``gdf.crs`` with an
+        ellipsoid and no datum; one with ``+towgs84`` is converted by those parameters. No datum is guessed.
     aoi_bounds_4326 : optional degrees bounds for operation selection;
         defaults to the gdf's bounds in EPSG:4326.
     allow_ensemble : accept a WGS 84 ensemble against a realization (see
@@ -509,7 +509,7 @@ def transform_points(gdf, target_crs, tt, height_col: str = "height",
                 raise ValueError(
                     f"vertical_crs is not a single uniform value ({list(vcodes)!r}); "
                     "pass source_crs explicitly — the vertical datum is never guessed")
-            auth = None if "unknown" in _datum_name(gdf.crs).lower() else gdf.crs.to_authority()  # PROJ would guess one
+            auth = None if "unknown" in _datum_name(gdf.crs).lower() else gdf.crs.to_authority()  # PROJ would guess one; +towgs84 stays in the definition
             source_crs = f"{auth[0]}:{auth[1]}+{str(vcodes[0]).split(':')[-1]}" if auth else pyproj.crs.CompoundCRS(f"{gdf.crs.name} + {vcodes[0]}", [gdf.crs, vcodes[0]])
         else:
             raise ValueError("cannot infer the source vertical datum; pass source_crs")

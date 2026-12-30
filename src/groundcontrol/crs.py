@@ -2388,7 +2388,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
     2. **plate-motion model** ``plate_model`` (a :class:`PlateMotionModel`, e.g.
        :class:`EulerPoleModel`) for rows lacking per-point velocities;
     3. **none** — ``on_no_velocity='raise'`` (default): a row that WOULD move
-       (finite, nonzero Δt) but has no usable velocity raises, naming the count
+       (finite, nonzero Δt) but lacks a velocity, a position or a height raises, naming the count
        and the ``velocity·Δt`` bound it would carry. ``'warn'``: the row is left
        at its own epoch and the bound is surfaced (WARNING log +
        ``gdf.attrs['epoch_propagation']`` report + the per-row
@@ -2566,8 +2566,8 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
             filled[need] = np.isfinite(pe) & np.isfinite(pn) & np.isfinite(pu)
             model_label[filled] = "plate"
 
-    movable = np.isfinite(ve) & np.isfinite(vn) & np.isfinite(vu)
-
+    movable = np.isfinite([ve, vn, vu, lon, lat, h]).all(axis=0)  # a NaN position or height cannot move
+    model_label[~movable] = "none"
     if on_no_velocity not in ("raise", "warn"):
         raise ValueError(f"on_no_velocity must be 'raise' or 'warn', got {on_no_velocity!r}")
     # a plate-fixed frame has ~zero plate motion by construction: a row without a
@@ -2582,7 +2582,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
         raise ValueError(
             f"{int(no_vel_mover.sum())} of {n} row(s) have a nonzero Δt (up to "
             f"{np.abs(dt[no_vel_mover]).max():.2f} yr) and no usable velocity from any tier "
-            f"(per-point {vel_cols}, plate_model={getattr(plate_model, 'name', plate_model)!r}); "
+            f"(per-point {vel_cols}, plate_model={getattr(plate_model, 'name', plate_model)!r}), or no finite position and height; "
             f"leaving them at their own epoch would carry up to {bound:.3f} m of un-modeled "
             "motion into whatever is transformed next. Fill velocities "
             "(groundcontrol.velocity.fill_velocities), pass a plate_model, drop the rows, or "
@@ -2762,7 +2762,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
         _mb_txt = (f"{_mb:.3f} m" if np.isfinite(_mb)
                    else "n/a (only step-crossing/NaN-Δt rows)")
         warnings.warn(
-            f"{n_novel} row(s) left at their own epoch (no usable velocity); "
+            f"{n_novel} row(s) left at their own epoch (no usable velocity, or no finite position and height); "
             f"un-propagated velocity·Δt bound up to {_mb_txt} "
             f"(at rate {residual_rate_m_per_yr} m/yr), {n_nan_dt} row(s) "
             "unassessable (NaN Δt) — see attrs['epoch_propagation']",

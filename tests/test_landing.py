@@ -125,3 +125,31 @@ def test_landing_matches_ncat_golden(in_datum, epsg):
     dlon_m = abs(out.geometry.x.iloc[0] - float(g["destLon"])) * 111_320 * 0.84
     assert dlat_m < 0.01, f"{in_datum} lat differs from NCAT by {dlat_m:.4f} m"
     assert dlon_m < 0.01, f"{in_datum} lon differs from NCAT by {dlon_m:.4f} m"
+
+
+# ---------------------------------------------------------------------------
+# a row with no stated realization is refused (offline)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("col", [
+    pd.array([pd.NA, "EPSG:4152"], dtype="string"),
+    pd.array([pd.NA, "EPSG:6318"], dtype="string"),
+    np.array([None, "EPSG:4152"], dtype=object),
+    np.array([np.nan, "EPSG:4152"], dtype=object),
+    np.array([np.nan, np.nan]),
+], ids=["string-mixed", "string-with-target", "object-none", "object-nan", "float-nan"])
+def test_land_horizontal_refuses_missing_realization(col):
+    """A missing ``datum_col`` value is not read as "already in the target".
+
+    The row would keep its coordinates and be labeled with the target frame:
+    a silent datum guess. Which outcome a caller got depended on the pandas
+    version (an unrelated ValueError from the grouping, or the silent label).
+    """
+    gdf = gpd.GeoDataFrame(
+        {"horizontal_crs": col,
+         "transform_id": pd.array([pd.NA, pd.NA], dtype="string")},
+        geometry=[Point(-111.7, 32.8), Point(-111.71, 32.81)], crs=None,
+    )
+    n = int(pd.isna(pd.Series(col)).sum())
+    with pytest.raises(ValueError, match=rf"{n} of 2 row\(s\) have no 'horizontal_crs'"):
+        land_horizontal(gdf, target="EPSG:6318")

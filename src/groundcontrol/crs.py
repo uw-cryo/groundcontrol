@@ -1576,9 +1576,20 @@ def land_horizontal(gdf, target: str = "EPSG:6318", datum_col: str = "horizontal
     if not len(out):
         return out.set_crs(target, allow_override=True)
     tgt_norm = str(target).upper().replace(" ", "")
-    for datum, idx in out.groupby(datum_col, dropna=False).groups.items():
+    n_missing = int(out[datum_col].isna().sum())
+    if n_missing:
+        # A missing value is not "already in the target": the row would keep
+        # its coordinates under the target's label. Grouping on a missing key
+        # also behaves differently across pandas versions.
+        raise ValueError(
+            f"land_horizontal: {n_missing} of {len(out)} row(s) have no "
+            f"{datum_col!r} value; refusing to label them {target} with "
+            "unchanged coordinates. State each row's horizontal realization, "
+            "or drop the rows."
+        )
+    for datum, idx in out.groupby(datum_col).groups.items():
         sub = out.loc[idx]
-        if pd.isna(datum) or str(datum).upper().replace(" ", "") == tgt_norm:
+        if str(datum).upper().replace(" ", "") == tgt_norm:
             out.loc[idx, "transform_id"] = f"land:identity:{target}"
             continue
         if is_dynamic_frame(target) and not is_dynamic_frame(datum):

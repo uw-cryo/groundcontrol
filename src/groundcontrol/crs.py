@@ -1576,7 +1576,7 @@ def land_horizontal(gdf, target: str = "EPSG:6318", datum_col: str = "horizontal
     if not len(out):
         return out.set_crs(target, allow_override=True)
     tgt_norm = str(target).upper().replace(" ", "")
-    n_missing = int(out[datum_col].isna().sum())
+    n_missing = int(len(out) - out.groupby(datum_col, observed=True).size().sum())  # or an index level
     if n_missing:
         # A missing value is not "already in the target": the row would keep
         # its coordinates under the target's label. Grouping on a missing key

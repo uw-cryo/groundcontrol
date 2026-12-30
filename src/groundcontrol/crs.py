@@ -2560,7 +2560,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
             # applied inside a plate-fixed frame; rows stay prop:noop
             need &= np.isfinite(dt) & (dt != 0.0)
         if need.any():
-            pe, pn, pu = plate_model.velocity_enu(lon[need], lat[need], h[need])
+            pe, pn, pu = plate_model.velocity_enu(lon[need], lat[need], np.where(np.isfinite(h[need]), h[need], 0.0))  # a missing height is not a missing velocity
             ve[need], vn[need], vu[need] = pe, pn, pu
             filled = need.copy()
             filled[need] = np.isfinite(pe) & np.isfinite(pn) & np.isfinite(pu)

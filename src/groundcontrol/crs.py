@@ -1587,8 +1587,8 @@ def land_horizontal(gdf, target: str = "EPSG:6318", datum_col: str = "horizontal
             "unchanged coordinates. State each row's horizontal realization, "
             "or drop the rows."
         )
-    for datum, idx in out.groupby(datum_col).groups.items():
-        sub = out.loc[idx]
+    for datum, at in out.groupby(datum_col, observed=True).indices.items():
+        sub, idx = out.iloc[at], np.isin(np.arange(len(out)), at)  # rows by position, not by label
         if str(datum).upper().replace(" ", "") == tgt_norm:
             out.loc[idx, "transform_id"] = f"land:identity:{target}"
             continue
@@ -1633,7 +1633,7 @@ def land_horizontal(gdf, target: str = "EPSG:6318", datum_col: str = "horizontal
         out.loc[idx, out.geometry.name] = gpd.points_from_xy(x, y)
         out.loc[idx, "transform_id"] = tid
         logger.info("landed %d rows %s -> %s (%s, accuracy %s m)",
-                    len(idx), datum, target, t.description, t.accuracy)
+                    len(sub), datum, target, t.description, t.accuracy)
     return out.set_crs(target, allow_override=True)
 
 

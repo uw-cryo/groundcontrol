@@ -2588,7 +2588,7 @@ def propagate_epoch(gdf, target_epoch, *, source_crs=None, height_col: str = "he
             "(groundcontrol.velocity.fill_velocities), pass a plate_model, drop the rows, or "
             "pass on_no_velocity='warn' to keep them at their epoch with epoch_residual_m set.")
 
-    nan_epoch = movable & ~np.isfinite(ce)
+    nan_epoch = np.isfinite([ve, vn, vu]).all(axis=0) & ~np.isfinite(ce)  # also where the height is missing
     if nan_epoch.any():
         if on_nan_epoch == "raise":
             raise ValueError(
